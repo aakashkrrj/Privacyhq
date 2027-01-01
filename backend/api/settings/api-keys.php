@@ -1,6 +1,7 @@
 <?php
 // governance/backend/api/settings/api-keys.php
 require_once __DIR__ . '/bootstrap.php';
+require_permission('manage_users');
 
 $method = $_SERVER['REQUEST_METHOD'];
 

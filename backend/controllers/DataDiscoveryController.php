@@ -14,7 +14,7 @@ class DataDiscoveryController extends BaseController {
 
     public function getDashboard() {
         try {
-            $data = $this->service->getDashboard();
+            $data = $this->service->getDashboard($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -32,7 +32,7 @@ class DataDiscoveryController extends BaseController {
             $page = (int)($_GET['p'] ?? ($_GET['page'] ?? 1)) ?: 1;
             $pageSize = (int)($_GET['limit'] ?? ($_GET['page_size'] ?? 10)) ?: 10;
 
-            $data = $this->service->getSources($search, $type, $risk, $status, $sortBy, $sortOrder, $page, $pageSize);
+            $data = $this->service->getSources($search, $type, $risk, $status, $sortBy, $sortOrder, $page, $pageSize, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -43,7 +43,7 @@ class DataDiscoveryController extends BaseController {
         try {
             $id = (int)($_GET['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Data Source ID");
-            $data = $this->service->getSource($id);
+            $data = $this->service->getSource($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -52,7 +52,7 @@ class DataDiscoveryController extends BaseController {
 
     public function createSource() {
         try {
-            $sourceId = $this->service->createSource($_POST, $this->getUserId());
+            $sourceId = $this->service->createSource($_POST, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Data Source connected successfully!', ['id' => $sourceId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -63,7 +63,7 @@ class DataDiscoveryController extends BaseController {
         try {
             $id = (int)($_POST['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Data Source ID");
-            $this->service->updateSource($id, $_POST, $this->getUserId());
+            $this->service->updateSource($id, $_POST, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Data Source updated successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -74,7 +74,7 @@ class DataDiscoveryController extends BaseController {
         try {
             $id = (int)($_POST['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Data Source ID");
-            $this->service->deleteSource($id, $this->getUserId());
+            $this->service->deleteSource($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Data Source deleted successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -87,7 +87,7 @@ class DataDiscoveryController extends BaseController {
             $scanType = trim($_POST['scan_type'] ?? 'full');
             if (!$sourceId) throw new \Exception("Please select a valid Data Source.");
 
-            $scanId = $this->service->triggerScan($sourceId, $scanType, $this->getUserId());
+            $scanId = $this->service->triggerScan($sourceId, $scanType, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Discovery scan initiated successfully!', ['scan_id' => $scanId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -100,7 +100,7 @@ class DataDiscoveryController extends BaseController {
             $action = trim($_POST['action'] ?? 'pause');
             if (!$scanId) throw new \Exception("Invalid Scan ID.");
 
-            $this->service->controlScan($scanId, $action, $this->getUserId());
+            $this->service->controlScan($scanId, $action, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Scan status updated successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -114,7 +114,7 @@ class DataDiscoveryController extends BaseController {
             $page = (int)($_GET['p'] ?? ($_GET['page'] ?? 1)) ?: 1;
             $pageSize = (int)($_GET['limit'] ?? ($_GET['page_size'] ?? 10)) ?: 10;
 
-            $data = $this->service->getScanHistory($sourceId, $status, $page, $pageSize);
+            $data = $this->service->getScanHistory($sourceId, $status, $page, $pageSize, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -130,7 +130,7 @@ class DataDiscoveryController extends BaseController {
             $page = (int)($_GET['p'] ?? ($_GET['page'] ?? 1)) ?: 1;
             $pageSize = (int)($_GET['limit'] ?? ($_GET['page_size'] ?? 20)) ?: 20;
 
-            $data = $this->service->getFindings($search, $category, $severity, $sourceId, $page, $pageSize);
+            $data = $this->service->getFindings($search, $category, $severity, $sourceId, $page, $pageSize, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -145,7 +145,7 @@ class DataDiscoveryController extends BaseController {
             $category = trim($_GET['category'] ?? '');
             $sourceId = !empty($_GET['source_id']) ? (int)$_GET['source_id'] : null;
 
-            $this->service->exportReports($format, $reportType, $search, $category, $sourceId);
+            $this->service->exportReports($format, $reportType, $search, $category, $sourceId, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

@@ -19,7 +19,7 @@ class IncidentController extends BaseController
     {
         $this->checkPermission('manage_incidents');
         try {
-            $data = $this->incidentService->getDashboardMetrics();
+            $data = $this->incidentService->getDashboardMetrics($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -37,7 +37,7 @@ class IncidentController extends BaseController
             $assignedTo = filter_input(INPUT_GET, 'assigned_to', FILTER_VALIDATE_INT) ?: null;
             $page = filter_input(INPUT_GET, 'p', FILTER_VALIDATE_INT) ?: 1;
 
-            $data = $this->incidentService->getList($search, $status, $severity, $type, $assignedTo, $page);
+            $data = $this->incidentService->getList($search, $status, $severity, $type, $assignedTo, $page, 10, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -52,7 +52,7 @@ class IncidentController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid Incident ID.");
             }
-            $data = $this->incidentService->findById($id);
+            $data = $this->incidentService->findById($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -85,7 +85,8 @@ class IncidentController extends BaseController
                 $dueDate,
                 $assignedTo,
                 $assignedTeam,
-                $this->getUserId()
+                $this->getUserId(),
+                $this->getTenantId()
             );
 
             ApiResponse::success('Incident created successfully', ['id' => $id]);
@@ -124,7 +125,8 @@ class IncidentController extends BaseController
                 $affectedSystem,
                 $dueDate,
                 $status,
-                $this->getUserId()
+                $this->getUserId(),
+                $this->getTenantId()
             );
 
             ApiResponse::success('Incident updated successfully');
@@ -142,7 +144,7 @@ class IncidentController extends BaseController
                 throw new \Exception("Invalid Incident ID.");
             }
 
-            $success = $this->incidentService->delete($id, $this->getUserId());
+            $success = $this->incidentService->delete($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Incident deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -162,7 +164,7 @@ class IncidentController extends BaseController
             $assignedTeam = trim($_POST['assigned_team'] ?? 'Response Team');
             $dueDate = trim($_POST['due_date'] ?? '');
 
-            $success = $this->incidentService->assign($id, $assignedTo, $assignedTeam, $dueDate, $this->getUserId());
+            $success = $this->incidentService->assign($id, $assignedTo, $assignedTeam, $dueDate, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Incident assigned successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -183,7 +185,7 @@ class IncidentController extends BaseController
             $rootCause = trim($_POST['root_cause'] ?? '');
             $preventiveActions = trim($_POST['preventive_actions'] ?? '');
 
-            $success = $this->incidentService->updateRemediation($id, $containment, $remediation, $rootCause, $preventiveActions, $this->getUserId());
+            $success = $this->incidentService->updateRemediation($id, $containment, $remediation, $rootCause, $preventiveActions, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Remediation actions saved successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -203,7 +205,7 @@ class IncidentController extends BaseController
             $dpoNotified = !empty($_POST['dpo_notified']);
             $regulatoryStatus = trim($_POST['regulatory_status'] ?? 'Not Required');
 
-            $success = $this->incidentService->updateEscalation($id, $isEscalated, $dpoNotified, $regulatoryStatus, $this->getUserId());
+            $success = $this->incidentService->updateEscalation($id, $isEscalated, $dpoNotified, $regulatoryStatus, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Incident escalation settings saved successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -219,7 +221,7 @@ class IncidentController extends BaseController
                 throw new \Exception("Invalid Incident ID.");
             }
 
-            $data = $this->incidentService->getTimeline($id);
+            $data = $this->incidentService->getTimeline($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -235,7 +237,7 @@ class IncidentController extends BaseController
             $severity = trim($_GET['severity'] ?? '');
             $format = strtolower(trim($_GET['format'] ?? 'csv'));
 
-            $this->incidentService->exportReport($search, $status, $severity, $format);
+            $this->incidentService->exportReport($search, $status, $severity, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

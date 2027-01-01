@@ -1,7 +1,8 @@
 <?php
 // governance/includes/db.php
 $host   = getenv('DB_HOST')     ?: "127.0.0.1";
-$user   = getenv('DB_USER')     ?: "root";
+$user   = getenv('DB_USER')    
+ ?: "root";
 $pass   = getenv('DB_PASS') !== false ? getenv('DB_PASS') : "";
 $dbname = getenv('DB_NAME')     ?: "privacyhq";
 $port   = (int)(getenv('DB_PORT') ?: 3306);
@@ -32,8 +33,30 @@ if ($conn->connect_error) {
     ]));
 }
 
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+require_once __DIR__ . '/../core/CryptoService.php';
+require_once __DIR__ . '/../core/AuditChainService.php';
+
+// Baseline HTTP Security Headers (non-CLI requests)
+if (PHP_SAPI !== 'cli' && !headers_sent()) {
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+}
+
 // Session Management & CSRF Token
 if (session_status() === PHP_SESSION_NONE) {
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
+    if (!headers_sent()) {
+        @session_set_cookie_params([
+            'lifetime' => 0,
+            'path' => '/',
+            'httponly' => true,
+            'secure' => $isHttps,
+            'samesite' => 'Lax',
+        ]);
+    }
     @session_start();
 }
 
@@ -45,14 +68,73 @@ function verify_csrf_token($token) {
     return hash_equals($_SESSION['csrf_token'] ?? '', $token);
 }
 
+if (!function_exists('get_current_tenant_id')) {
+    function get_current_tenant_id(): int {
+        return \Backend\Core\TenantContext::getCurrentTenantId();
+    }
+}
+
 // Audit Logging Helper
 if (!function_exists('log_audit_event')) {
     function log_audit_event($pdo, $module, $action, $user_id, $record_id, $old_value = null, $new_value = null) {
         try {
             $ip = $_SERVER['REMOTE_ADDR'] ?? null;
             $ua = isset($_SERVER['HTTP_USER_AGENT']) ? substr($_SERVER['HTTP_USER_AGENT'], 0, 255) : null;
-            $stmt = $pdo->prepare("INSERT INTO audit_logs (module, action, user_id, record_id, old_value, new_value, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->execute([$module, $action, $user_id, $record_id, $old_value, $new_value, $ip, $ua]);
+            $actorId = ((int)$user_id > 0) ? (int)$user_id : null;
+            $recId = ($record_id !== null && $record_id !== '') ? (int)$record_id : null;
+            $tenantId = \Backend\Core\TenantContext::getCurrentTenantId();
+
+            $normalizeJson = static function ($val): ?string {
+                if ($val === null || $val === '') {
+                    return null;
+                }
+                if (is_array($val) || is_object($val)) {
+                    $enc = json_encode($val, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                    return $enc !== false ? $enc : null;
+                }
+                $str = (string)$val;
+                json_decode($str);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    return $str;
+                }
+                $enc = json_encode(['value' => $str], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                return $enc !== false ? $enc : null;
+            };
+
+            $oldJson = $normalizeJson($old_value);
+            $newJson = $normalizeJson($new_value);
+
+            $hasChain = \Backend\Core\SchemaHelper::hasColumn($pdo, 'audit_logs', 'entry_hash');
+            $hasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'audit_logs', 'tenant_id');
+
+            if ($hasChain && $hasTenant) {
+                $createdAt = date('Y-m-d H:i:s');
+                $retentionUntil = \Backend\Core\AuditChainService::computeRetentionUntil((string)$module, $createdAt);
+                $prevHash = \Backend\Core\AuditChainService::getLastEntryHash($pdo, 'audit_logs');
+                $entryHash = \Backend\Core\AuditChainService::computeAuditEntryHash(
+                    $prevHash,
+                    $tenantId,
+                    $actorId,
+                    (string)$module,
+                    (string)$action,
+                    $recId,
+                    $oldJson,
+                    $newJson,
+                    $createdAt
+                );
+                $stmt = $pdo->prepare("
+                    INSERT INTO audit_logs
+                        (tenant_id, module, action, user_id, record_id, old_value, new_value, ip_address, user_agent, prev_hash, entry_hash, retention_until, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ");
+                $stmt->execute([$tenantId, $module, $action, $actorId, $recId, $oldJson, $newJson, $ip, $ua, $prevHash, $entryHash, $retentionUntil, $createdAt]);
+            } elseif ($hasTenant) {
+                $stmt = $pdo->prepare("INSERT INTO audit_logs (tenant_id, module, action, user_id, record_id, old_value, new_value, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$tenantId, $module, $action, $actorId, $recId, $oldJson, $newJson, $ip, $ua]);
+            } else {
+                $stmt = $pdo->prepare("INSERT INTO audit_logs (module, action, user_id, record_id, old_value, new_value, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$module, $action, $actorId, $recId, $oldJson, $newJson, $ip, $ua]);
+            }
         } catch (\Throwable $e) {}
     }
 }

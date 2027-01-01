@@ -1,21 +1,56 @@
 <?php
 // governance/pages/assessments.php
 require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../backend/core/SchemaHelper.php';
+require_once __DIR__ . '/../backend/core/TenantContext.php';
 
 // Check permissions
 require_permission('manage_assessments');
 
 /** @var PDO $pdo */
 
-// Fetch all users for selection
-$allUsers = $pdo->query("SELECT id, email, first_name, last_name FROM users WHERE deleted_at IS NULL AND status = 'active' ORDER BY email ASC")->fetchAll(PDO::FETCH_ASSOC);
+$tenantId = \Backend\Core\TenantContext::getCurrentTenantId();
+$usersHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'users', 'tenant_id');
+$tplHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'assessment_templates', 'tenant_id');
+$actHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'processing_activities', 'tenant_id');
+$typeHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'assessment_types', 'tenant_id');
+$assHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'privacy_assessments', 'tenant_id');
 
-// Fetch all templates and processing activities
-$allTemplates = $pdo->query("SELECT id, template_name, assessment_type_id FROM assessment_templates WHERE deleted_at IS NULL ORDER BY template_name ASC")->fetchAll(PDO::FETCH_ASSOC);
-$allActivities = $pdo->query("SELECT id, activity_name FROM processing_activities WHERE deleted_at IS NULL ORDER BY activity_name ASC")->fetchAll(PDO::FETCH_ASSOC);
-$allTypes = $pdo->query("SELECT id, type_name FROM assessment_types WHERE deleted_at IS NULL ORDER BY type_name ASC")->fetchAll(PDO::FETCH_ASSOC);
+// Fetch tenant-scoped users for selection
+$stmtUsers = $pdo->prepare(
+    "SELECT id, email, first_name, last_name FROM users WHERE deleted_at IS NULL AND status = 'active'"
+    . ($usersHasTenant ? " AND tenant_id = ?" : "")
+    . " ORDER BY email ASC"
+);
+$stmtUsers->execute($usersHasTenant ? [$tenantId] : []);
+$allUsers = $stmtUsers->fetchAll(PDO::FETCH_ASSOC);
 
-// Fetch dynamic assessments list (Super Admin and DPO see all)
+// Fetch templates, processing activities, and assessment types (scoped when tenant_id exists)
+$stmtTpl = $pdo->prepare(
+    "SELECT id, template_name, assessment_type_id FROM assessment_templates WHERE deleted_at IS NULL"
+    . ($tplHasTenant ? " AND tenant_id = ?" : "")
+    . " ORDER BY template_name ASC"
+);
+$stmtTpl->execute($tplHasTenant ? [$tenantId] : []);
+$allTemplates = $stmtTpl->fetchAll(PDO::FETCH_ASSOC);
+
+$stmtAct = $pdo->prepare(
+    "SELECT id, activity_name FROM processing_activities WHERE deleted_at IS NULL"
+    . ($actHasTenant ? " AND tenant_id = ?" : "")
+    . " ORDER BY activity_name ASC"
+);
+$stmtAct->execute($actHasTenant ? [$tenantId] : []);
+$allActivities = $stmtAct->fetchAll(PDO::FETCH_ASSOC);
+
+$stmtTypes = $pdo->prepare(
+    "SELECT id, type_name FROM assessment_types WHERE deleted_at IS NULL"
+    . ($typeHasTenant ? " AND tenant_id = ?" : "")
+    . " ORDER BY type_name ASC"
+);
+$stmtTypes->execute($typeHasTenant ? [$tenantId] : []);
+$allTypes = $stmtTypes->fetchAll(PDO::FETCH_ASSOC);
+
+// Fetch dynamic assessments list (Super Admin and DPO see all within active tenant)
 $assessment_list = [];
 $query = "
     SELECT 
@@ -38,10 +73,20 @@ $query = "
     LEFT JOIN users u_ass ON pa.assigned_to = u_ass.id
     LEFT JOIN users u_rev ON pa.reviewer_id = u_rev.id
     WHERE pa.deleted_at IS NULL
-    ORDER BY pa.id DESC
 ";
+$queryParams = [];
+if ($assHasTenant) {
+    $query .= " AND pa.tenant_id = ?";
+    $queryParams[] = $tenantId;
+} elseif ($usersHasTenant) {
+    $query .= " AND (pa.assigned_to IS NULL OR u_ass.tenant_id = ?) AND (pa.reviewer_id IS NULL OR u_rev.tenant_id = ?)";
+    $queryParams[] = $tenantId;
+    $queryParams[] = $tenantId;
+}
+$query .= " ORDER BY pa.id DESC";
 
-$stmt = $pdo->query($query);
+$stmt = $pdo->prepare($query);
+$stmt->execute($queryParams);
 if ($stmt) {
     $assessment_list = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }

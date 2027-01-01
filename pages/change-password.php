@@ -1,5 +1,9 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+$assetBase = defined('IN_APP') ? '' : '../';
+$csrfToken = htmlspecialchars((string)($_SESSION['csrf_token'] ?? ''), ENT_QUOTES, 'UTF-8');
 ?>
 
 <!DOCTYPE html>
@@ -30,7 +34,7 @@ Change Password
 type="hidden"
 name="csrf_token"
 id="csrf_token"
-value="<?=$_SESSION['csrf_token']?>"
+value="<?=$csrfToken?>"
 >
 
 <div class="mb-4">
@@ -89,7 +93,8 @@ Change Password
 
 </div>
 
-<script src="../assets/js/change-password.js"></script>
+<script>window.PRIVACYHQ_API_BASE = <?= json_encode($assetBase) ?>;</script>
+<script src="<?= $assetBase ?>assets/js/change-password.js"></script>
 
 </body>
 

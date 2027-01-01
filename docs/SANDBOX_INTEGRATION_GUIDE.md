@@ -1,0 +1,15 @@
+# PrivacyHQ (SL-03) — Sandbox Integration & Demonstration Guide
+
+> **Academic & Compliance Notice:** All external government and telecom/identity providers described in this guide execute strictly in **DEMO / SANDBOX** mode for local demonstration. Unconfigured live government adapters fail closed (`verified = false`) and no simulated adapter represents live UIDAI, DigiLocker, DPBI, or NIC Parichay authorization.
+
+## 1. Summary of Local Sandbox Integrations
+
+| Integration | Sandbox Component / Adapter | Live Production Dependency | How to Demonstrate Locally |
+|---|---|---|---|
+| **Guardian Age Verification** | `SandboxAgeAdapter` (`backend/services/AgeVerification/SandboxAgeAdapter.php`) | Adult/minor identity gateway | Open `public/consent-preference.php`, enter `age < 18` (e.g., `14`), fill Guardian Name/Email, pick `DEMO / SANDBOX — Local Age Adapter`, and click **Verify Guardian & Age** |
+| **UIDAI / Aadhaar VID Adapter** | `UidaiAgeAdapter` | Authorized UIDAI AUA/KUA license key, ASA gateway & signing certificate | Select UIDAI option locally or run automated check (`EXT-01`); confirms unconfigured live adapter fails closed and strips raw 12-digit Aadhaar numbers immediately |
+| **DigiLocker Adapter** | `DigiLockerAdapter` | NeGD/MeitY DigiLocker OAuth2 client credentials | Select DigiLocker option locally or run `EXT-01`; confirms unconfigured adapter fails closed with clear onboarding message |
+| **OTP Email / SMS Provider** | `SandboxOtpProvider` (`backend/services/Otp/SandboxOtpProvider.php`) + `OtpService` | NIC/MeitY SMS gateway or SMTP relay (`HttpGatewayOtpProvider`) | With `PRIVACYHQ_ENV=local` and `PRIVACYHQ_OTP_DEV_PREVIEW=true`, click **Send Verification OTP** on `public/dsar-portal.php` or `public/consent-preference.php` to preview the 6-digit sandbox OTP (`[Sandbox OTP Preview: ...]`). Enforces `30s` resend cooldown, single-use token, and automatic suppression when `PRIVACYHQ_ENV=production` |
+| **NIC Parichay / State SSO (OIDC & SAML 2.0)** | `SsoService` + `sso-{login,callback,config}.php` | Agency client registration, callback allowlist & IdP JWKS / X.509 cert | Sandbox providers flagged `is_sandbox = 1` render on `login.php` with `(OIDC — DEMO / SANDBOX)` and `(SAML2 — DEMO / SANDBOX)` badges; `EXT-03` tests RS256 JWKS verification, nonce checks & SAML `LIBXML_NONET` XML-DSig validation (sandbox SSO blocked in production) |
+| **DPBI Consent Manager API** | `ConsentManagerService` + `/backend/api/v1/consent-manager.php` | DPBI Consent Manager registration & live JWKS trust | Manage onboarded sandbox Consent Managers in **Consent Management -> SL-03 Studio -> Consent Managers** (`DEMO / SANDBOX Interoperability Mode`) or inspect `EXT-04` (`bcrypt` client auth & Consent Artefact sync) |
+| **Outbound Webhooks & Retry Engine** | `WebhookService` + `/backend/api/v1/webhooks.php` | Customer production HTTPS listeners | Verified via local isolated HTTP listener (`WH-01` SSRF rejection for loopback/IPv6/`169.254.169.254`, `WH-02` `X-PrivacyHQ-Signature` HMAC-SHA256 verification, redirect blocking, `120s` backoff retry & dead-lettering) |

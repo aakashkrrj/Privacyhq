@@ -2,6 +2,10 @@
 $error = '';
 require_once __DIR__ . '/backend/config/db.php';
 
+if (PHP_SAPI !== 'cli' && !headers_sent()) {
+    header('X-Frame-Options: SAMEORIGIN');
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
@@ -31,11 +35,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtPerms->execute([$user['role_id']]);
                 $perms = $stmtPerms->fetchAll(PDO::FETCH_COLUMN);
 
-                // Start session and store credentials
+                // Start session and store credentials (regenerate session ID to prevent session fixation)
                 if (session_status() === PHP_SESSION_NONE) {
                     session_start();
                 }
+                if (!headers_sent()) {
+                    @session_regenerate_id(true);
+                }
                 $_SESSION['user_id'] = $user['id'];
+                $_SESSION['tenant_id'] = \Backend\Core\TenantContext::isSingleTenantMode()
+                    ? \Backend\Core\TenantContext::getCurrentTenantId()
+                    : (int)($user['tenant_id'] ?? \Backend\Core\TenantContext::DEFAULT_TENANT_ID);
                 $_SESSION['role_id'] = $user['role_id'];
                 $_SESSION['role_name'] = $user['role_name'];
                 $_SESSION['user_email'] = $user['email'];
@@ -47,9 +57,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtLogin = $pdo->prepare("UPDATE users SET last_login_at = NOW() WHERE id = ?");
                 $stmtLogin->execute([$user['id']]);
 
+                if (function_exists('log_audit_event')) {
+                    log_audit_event($pdo, 'Auth', 'Login Success', $user['id'], $user['id'], null, json_encode(['email' => $user['email'], 'tenant_id' => $_SESSION['tenant_id']]));
+                }
+
                 header('Location: index.php');
                 exit;
             } else {
+                if (function_exists('log_audit_event')) {
+                    log_audit_event($pdo, 'Auth', 'Login Failed', null, null, null, json_encode(['email' => $email]));
+                }
                 $error = 'Invalid email or password.';
             }
         } catch (Exception $e) {
@@ -415,17 +432,33 @@ required/>
 <div class="flex-grow border-t border-outline-variant"></div>
 </div>
 <!-- SSO Options -->
-<button class="w-full flex items-center justify-center gap-md py-3 px-md border border-outline-variant rounded-lg bg-surface-container-lowest hover:bg-surface-container-low transition-all shadow-sm active:scale-95">
-<div class="w-5 h-5 flex items-center justify-center">
-<svg height="21" viewbox="0 0 21 21" width="21" xmlns="http://www.w3.org/2000/svg">
-<rect fill="#f35325" height="10" width="10" x="0" y="0"></rect>
-<rect fill="#81bc06" height="10" width="10" x="11" y="0"></rect>
-<rect fill="#05a6f0" height="10" width="10" x="0" y="11"></rect>
-<rect fill="#ffba08" height="10" width="10" x="11" y="11"></rect>
-</svg>
-</div>
-<span class="font-body-md text-body-md text-on-surface font-semibold">Sign in with Azure AD</span>
-</button>
+<?php
+$ssoButtons = [];
+try {
+    if (isset($pdo) && \Backend\Core\SchemaHelper::hasTable($pdo, 'sso_providers')) {
+        $tidLogin = \Backend\Core\TenantContext::getCurrentTenantId();
+        $ssoStmt = $pdo->prepare("SELECT provider_code, provider_name, protocol, is_sandbox FROM sso_providers WHERE tenant_id = ? AND is_active = 1 ORDER BY id ASC");
+        $ssoStmt->execute([$tidLogin]);
+        $ssoButtons = $ssoStmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+} catch (\Throwable $e) {
+    $ssoButtons = [];
+}
+if (!empty($ssoButtons)):
+    foreach ($ssoButtons as $sp): ?>
+        <a href="backend/api/auth/sso-login.php?provider=<?= urlencode($sp['provider_code']) ?>" class="w-full flex items-center justify-center gap-md py-3 px-md border border-outline-variant rounded-lg bg-surface-container-lowest hover:bg-surface-container-low transition-all shadow-sm mb-2">
+            <span class="material-symbols-outlined text-primary">verified_user</span>
+            <span class="font-body-md text-body-md text-on-surface font-semibold">
+                Sign in with <?= htmlspecialchars($sp['provider_name']) ?> (<?= strtoupper(htmlspecialchars($sp['protocol'])) ?><?= $sp['is_sandbox'] ? ' — DEMO / SANDBOX' : '' ?>)
+            </span>
+        </a>
+    <?php endforeach;
+else: ?>
+    <div class="w-full flex items-center justify-center gap-sm py-3 px-md border border-dashed border-outline-variant rounded-lg bg-surface-container-low text-xs text-outline">
+        <span class="material-symbols-outlined text-sm">shield_lock</span>
+        <span>Enterprise / NIC Parichay SSO (Local Sandbox Ready &mdash; agency onboarding required for live Parichay)</span>
+    </div>
+<?php endif; ?>
 </div>
 <!-- Footer Links -->
 <footer class="mt-lg flex justify-between px-md">

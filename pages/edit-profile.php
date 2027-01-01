@@ -9,6 +9,8 @@ if (!isset($_SESSION['csrf_token'])) {
 }
 
 $csrfToken = $_SESSION['csrf_token'];
+$assetBase = defined('IN_APP') ? '' : '../';
+$defaultAvatarSvg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='64' fill='%23dbeafe'/%3E%3Ccircle cx='64' cy='48' r='22' fill='%232563eb'/%3E%3Cpath d='M24 112c0-22 18-36 40-36s40 14 40 36' fill='%232563eb'/%3E%3C/svg%3E";
 ?>
 
 <!DOCTYPE html>
@@ -106,7 +108,7 @@ $csrfToken = $_SESSION['csrf_token'];
 
                     id="profilePreview"
 
-                    src="../assets/images/default-avatar.png"
+                    src="<?= $defaultAvatarSvg ?>"
 
                     class="w-36 h-36 rounded-full mx-auto object-cover border-4 border-blue-500">
 
@@ -313,7 +315,7 @@ document.addEventListener("DOMContentLoaded", function () {
 function loadProfile()
 {
 
-    fetch("../backend/api/settings/profile.php", {
+    fetch("<?= $assetBase ?>backend/api/settings/profile.php", {
 
         method: "GET",
         credentials: "same-origin"
@@ -354,14 +356,12 @@ function loadProfile()
         document.getElementById("status").value =
             user.status ?? "";
 
-        document.getElementById("displayName").innerHTML =
-            (user.first_name ?? "") +
-            " " +
-            (user.last_name ?? "");
+        document.getElementById("displayName").textContent =
+            ((user.first_name ?? "") + " " + (user.last_name ?? "")).trim();
 
         if(user.role_name)
         {
-            document.getElementById("displayRole").innerHTML =
+            document.getElementById("displayRole").textContent =
                 user.role_name;
         }
 
@@ -484,7 +484,7 @@ saveBtn.innerHTML = "Saving...";
 
 console.log("STEP 3");   // <-- just before fetch
 
-fetch("../backend/api/settings/update-profile.php", {
+fetch("<?= $assetBase ?>backend/api/settings/update-profile.php", {
     method: "POST",
     body: form,
     credentials: "same-origin"

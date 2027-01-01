@@ -49,7 +49,7 @@ class ProfileController extends BaseController {
                 }
             }
 
-            $this->profileService->updateProfile($userId, $firstName, $lastName, $email, $phone, $designation, $department, $dbPath);
+            $this->profileService->updateProfile($userId, $firstName, $lastName, $email, $phone, $designation, $department, $dbPath, $this->getTenantId());
             ApiResponse::success('Profile updated successfully.', ['profile_image' => getProfileImageUrl($dbPath ?? $_SESSION['profile_image'] ?? null)]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -78,7 +78,7 @@ class ProfileController extends BaseController {
                 throw new \Exception("New password must be at least 8 characters long.");
             }
 
-            $this->profileService->changePassword($userId, $currentPassword, $newPassword);
+            $this->profileService->changePassword($userId, $currentPassword, $newPassword, $this->getTenantId());
             ApiResponse::success('Password updated successfully.');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());

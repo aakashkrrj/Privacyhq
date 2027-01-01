@@ -3,6 +3,10 @@
 
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class VendorService
 {
     private $pdo;
@@ -34,7 +38,7 @@ class VendorService
         };
     }
 
-    public function createVendor($name, $category, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null, $userId = 1)
+    public function createVendor($name, $category, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null, $userId = 1, ?int $tenantId = null)
     {
         if (empty($name) || empty($category)) {
             throw new \Exception("Vendor Name and Service Category are required.");
@@ -44,8 +48,10 @@ class VendorService
             throw new \Exception("Invalid Contact Email address.");
         }
 
-        // Duplicate name check
-        $duplicate = $this->vendorModel->findByName($name);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+
+        // Duplicate name check within tenant
+        $duplicate = $this->vendorModel->findByName($name, null, $tid);
         if ($duplicate) {
             throw new \Exception("A vendor with the name '{$name}' already exists.");
         }
@@ -64,13 +70,14 @@ class VendorService
                 $status,
                 $nextAssessmentDate,
                 $contractExpiry,
-                $notes
+                $notes,
+                $tid
             );
 
             $riskScore = $this->mapRiskScore($riskLevel);
             $assessStatus = $this->mapStatus($dpaStatus);
 
-            $this->assessmentModel->create($vendorId, $riskScore, $assessStatus);
+            $this->assessmentModel->create($vendorId, $riskScore, $assessStatus, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Vendor Management', 'Create Vendor', $userId, $vendorId, null, json_encode([
@@ -86,10 +93,11 @@ class VendorService
             // Dispatch workflow event
             if (class_exists('\Backend\Services\WorkflowService')) {
                 \Backend\Services\WorkflowService::dispatch('vendor.created', [
+                    'tenant_id' => $tid,
                     'module' => 'Vendor',
                     'record_id' => $vendorId,
                     'name' => $name,
-                    'assigned_to' => 11,
+                    'assigned_to' => $userId ?: null,
                     'created_by' => $userId
                 ]);
             }
@@ -103,7 +111,7 @@ class VendorService
         }
     }
 
-    public function updateVendor($id, $name, $category, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null, $userId = 1)
+    public function updateVendor($id, $name, $category, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null, $userId = 1, ?int $tenantId = null)
     {
         if (empty($id) || empty($name) || empty($category)) {
             throw new \Exception("Valid Vendor ID, Vendor Name, and Category are required.");
@@ -113,13 +121,14 @@ class VendorService
             throw new \Exception("Invalid Contact Email address.");
         }
 
-        $existing = $this->vendorModel->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->vendorModel->findById($id, $tid);
         if (!$existing) {
             throw new \Exception("Vendor not found or already deleted.");
         }
 
-        // Duplicate check excluding current ID
-        $duplicate = $this->vendorModel->findByName($name, $id);
+        // Duplicate check excluding current ID within tenant
+        $duplicate = $this->vendorModel->findByName($name, $id, $tid);
         if ($duplicate) {
             throw new \Exception("Another vendor with the name '{$name}' already exists.");
         }
@@ -139,13 +148,14 @@ class VendorService
                 $status,
                 $nextAssessmentDate,
                 $contractExpiry,
-                $notes
+                $notes,
+                $tid
             );
 
             $riskScore = $this->mapRiskScore($riskLevel);
             $assessStatus = $this->mapStatus($dpaStatus);
 
-            $this->assessmentModel->updateByVendorId($id, $riskScore, $assessStatus);
+            $this->assessmentModel->updateByVendorId($id, $riskScore, $assessStatus, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Vendor Management', 'Update Vendor', $userId, $id, json_encode(['name' => $existing['vendor_name']]), json_encode(['name' => $name, 'risk_level' => $riskLevel]));
@@ -161,13 +171,14 @@ class VendorService
         }
     }
 
-    public function deleteVendor($id, $userId = 1)
+    public function deleteVendor($id, $userId = 1, ?int $tenantId = null)
     {
         if (empty($id)) {
             throw new \Exception("Valid Vendor ID required for deletion.");
         }
 
-        $existing = $this->vendorModel->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->vendorModel->findById($id, $tid);
         if (!$existing) {
             throw new \Exception("Vendor not found or already deleted.");
         }
@@ -175,7 +186,7 @@ class VendorService
         try {
             $this->pdo->beginTransaction();
 
-            $this->vendorModel->softDelete($id);
+            $this->vendorModel->softDelete($id, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Vendor Management', 'Soft Delete Vendor', $userId, $id, json_encode(['name' => $existing['vendor_name']]), null);
@@ -191,32 +202,32 @@ class VendorService
         }
     }
 
-    public function getVendorDetail($id)
+    public function getVendorDetail($id, ?int $tenantId = null)
     {
         if (empty($id)) {
             throw new \Exception("Valid Vendor ID required.");
         }
-        $vendor = $this->vendorModel->findById($id);
+        $vendor = $this->vendorModel->findById($id, TenantContext::getCurrentTenantId($tenantId));
         if (!$vendor) {
             throw new \Exception("Vendor not found.");
         }
         return $vendor;
     }
 
-    public function getVendorsList($search, $category, $risk, $status, $page, $pageSize = 10)
+    public function getVendorsList($search, $category, $risk, $status, $page, $pageSize = 10, ?int $tenantId = null)
     {
         $offset = ($page - 1) * $pageSize;
-        return $this->vendorModel->getList($search, $category, $risk, $status, $pageSize, $offset);
+        return $this->vendorModel->getList($search, $category, $risk, $status, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getVendorKpis()
+    public function getVendorKpis(?int $tenantId = null)
     {
-        return $this->vendorModel->getKpis();
+        return $this->vendorModel->getKpis(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportVendors($search = null, $category = null, $risk = null, $status = null, $format = 'csv')
+    public function exportVendors($search = null, $category = null, $risk = null, $status = null, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->vendorModel->getList($search, $category, $risk, $status, 10000, 0);
+        $data = $this->vendorModel->getList($search, $category, $risk, $status, 10000, 0, TenantContext::getCurrentTenantId($tenantId));
         $items = $data['items'];
 
         $filename = 'Vendor_Inventory_' . date('Y-m-d');

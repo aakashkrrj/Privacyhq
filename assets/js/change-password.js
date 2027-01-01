@@ -50,7 +50,11 @@ document.getElementById("changePasswordForm").addEventListener("submit", functio
     button.disabled = true;
     button.innerHTML = "Changing...";
 
-    fetch("../backend/api/settings/change-password.php", {
+    const apiBase = typeof window.PRIVACYHQ_API_BASE !== "undefined"
+        ? window.PRIVACYHQ_API_BASE
+        : (window.location.pathname.includes("/pages/") ? "../" : "");
+
+    fetch(apiBase + "backend/api/settings/change-password.php", {
 
         method: "POST",
         body: form,

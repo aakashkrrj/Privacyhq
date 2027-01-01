@@ -2,7 +2,8 @@
 namespace Backend\Core;
 
 class ApiResponse {
-    public static function success($message = "Success", $data = []) {
+    public static function success($message = "Success", $data = [], int $statusCode = 200) {
+        http_response_code($statusCode);
         header('Content-Type: application/json');
         echo json_encode([
             'success' => true,

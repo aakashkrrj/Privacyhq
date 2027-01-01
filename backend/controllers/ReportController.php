@@ -19,7 +19,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            $data = $this->reportService->getDashboardMetrics();
+            $data = $this->reportService->getDashboardMetrics($this->getTenantId());
             ApiResponse::success('Reports summary telemetry loaded', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -46,7 +46,7 @@ class ReportController extends BaseController
             $sortField = trim($_GET['sort'] ?? 'created_at');
             $sortDir = trim($_GET['dir'] ?? 'DESC');
 
-            $data = $this->reportService->getExecutionsList($search, $reportType, $status, $executionType, $dateFrom, $dateTo, $page, $pageSize, $sortField, $sortDir);
+            $data = $this->reportService->getExecutionsList($search, $reportType, $status, $executionType, $dateFrom, $dateTo, $page, $pageSize, $sortField, $sortDir, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -70,7 +70,7 @@ class ReportController extends BaseController
                 ]
             ];
 
-            $id = $this->reportService->generateReport($data, $this->getUserId());
+            $id = $this->reportService->generateReport($data, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Report generated successfully!', ['id' => $id]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -85,7 +85,7 @@ class ReportController extends BaseController
             if (!$id) {
                 throw new \Exception("Valid report execution ID is required.");
             }
-            $data = $this->reportService->getExecutionById($id);
+            $data = $this->reportService->getExecutionById($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -100,7 +100,7 @@ class ReportController extends BaseController
             if (!$id) {
                 throw new \Exception("Valid execution ID is required.");
             }
-            $this->reportService->deleteExecution($id, $this->getUserId());
+            $this->reportService->deleteExecution($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Report execution log deleted successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -117,7 +117,7 @@ class ReportController extends BaseController
             $page = filter_input(INPUT_GET, 'p', FILTER_VALIDATE_INT) ?: 1;
             $pageSize = filter_input(INPUT_GET, 'limit', FILTER_VALIDATE_INT) ?: 10;
 
-            $data = $this->reportService->getSchedulesList($search, $status, $reportType, $page, $pageSize);
+            $data = $this->reportService->getSchedulesList($search, $status, $reportType, $page, $pageSize, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -143,10 +143,10 @@ class ReportController extends BaseController
             ];
 
             if ($id > 0) {
-                $this->reportService->updateSchedule($id, $data, $this->getUserId());
+                $this->reportService->updateSchedule($id, $data, $this->getUserId(), $this->getTenantId());
                 ApiResponse::success('Report schedule updated successfully!');
             } else {
-                $newId = $this->reportService->createSchedule($data, $this->getUserId());
+                $newId = $this->reportService->createSchedule($data, $this->getUserId(), $this->getTenantId());
                 ApiResponse::success('Report schedule created successfully!', ['id' => $newId]);
             }
         } catch (\Exception $e) {
@@ -165,7 +165,7 @@ class ReportController extends BaseController
                 throw new \Exception("Valid schedule ID is required.");
             }
 
-            $this->reportService->toggleScheduleStatus($id, $status, $this->getUserId());
+            $this->reportService->toggleScheduleStatus($id, $status, $this->getUserId(), $this->getTenantId());
             ApiResponse::success("Report schedule status updated to '{$status}'!");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -181,7 +181,7 @@ class ReportController extends BaseController
                 throw new \Exception("Valid schedule ID is required.");
             }
 
-            $this->reportService->deleteSchedule($id, $this->getUserId());
+            $this->reportService->deleteSchedule($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Report schedule deleted successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -213,7 +213,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            return $this->reportService->getVendorRiskReport();
+            return $this->reportService->getVendorRiskReport($this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
@@ -223,7 +223,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            return $this->reportService->getRiskRegisterReport();
+            return $this->reportService->getRiskRegisterReport($this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
@@ -233,7 +233,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            return $this->reportService->getRopaReport();
+            return $this->reportService->getRopaReport($this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
@@ -243,7 +243,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            return $this->reportService->getPoliciesReport();
+            return $this->reportService->getPoliciesReport($this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
@@ -253,7 +253,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            return $this->reportService->getDsrReport();
+            return $this->reportService->getDsrReport($this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
@@ -263,7 +263,7 @@ class ReportController extends BaseController
     {
         $this->checkPermission('view_reports');
         try {
-            return $this->reportService->getIncidentReport();
+            return $this->reportService->getIncidentReport($this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

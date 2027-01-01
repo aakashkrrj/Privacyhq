@@ -3,6 +3,10 @@
 
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class RiskRegisterService
 {
     private $pdo;
@@ -14,39 +18,41 @@ class RiskRegisterService
         $this->riskModel = $riskModel;
     }
 
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        return $this->riskModel->getDashboardMetrics();
+        return $this->riskModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getList($search, $category, $riskLevel, $status, $treatment = null, $owner = null, $page = 1, $pageSize = 10)
+    public function getList($search, $category, $riskLevel, $status, $treatment = null, $owner = null, $page = 1, $pageSize = 10, ?int $tenantId = null)
     {
         $offset = ($page - 1) * $pageSize;
-        return $this->riskModel->getList($search, $category, $riskLevel, $status, $treatment, $owner, $pageSize, $offset);
+        return $this->riskModel->getList($search, $category, $riskLevel, $status, $treatment, $owner, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
         if (empty($id)) {
             throw new \Exception("Valid Risk ID is required.");
         }
-        $risk = $this->riskModel->findById($id);
+        $risk = $this->riskModel->findById($id, TenantContext::getCurrentTenantId($tenantId));
         if (!$risk) {
             throw new \Exception("Risk record not found.");
         }
         return $risk;
     }
 
-    public function createRisk($data, $userId = 1)
+    public function createRisk($data, $userId = 1, ?int $tenantId = null)
     {
         if (empty($data['title'])) {
             throw new \Exception("Risk title/summary is required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+
         try {
             $this->pdo->beginTransaction();
 
-            $riskId = $this->riskModel->createRisk($data, $userId);
+            $riskId = $this->riskModel->createRisk($data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -65,10 +71,11 @@ class RiskRegisterService
             // Workflow dispatch if available
             if (class_exists('\Backend\Services\WorkflowService')) {
                 \Backend\Services\WorkflowService::dispatch('risk.created', [
+                    'tenant_id' => $tid,
                     'module' => 'Risk Register',
                     'record_id' => $riskId,
                     'title' => $data['title'],
-                    'assigned_to' => 1,
+                    'assigned_to' => $userId ?: 1,
                     'created_by' => $userId
                 ]);
             }
@@ -82,14 +89,15 @@ class RiskRegisterService
         }
     }
 
-    public function updateRisk($id, $data, $userId = 1)
+    public function updateRisk($id, $data, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->riskModel->updateRisk($id, $data, $userId);
+            $success = $this->riskModel->updateRisk($id, $data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -113,14 +121,15 @@ class RiskRegisterService
         }
     }
 
-    public function deleteRisk($id, $userId = 1)
+    public function deleteRisk($id, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->riskModel->deleteRisk($id, $userId);
+            $success = $this->riskModel->deleteRisk($id, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -144,21 +153,22 @@ class RiskRegisterService
         }
     }
 
-    public function getMatrixData($type = 'residual')
+    public function getMatrixData($type = 'residual', ?int $tenantId = null)
     {
-        return $this->riskModel->getMatrixData($type);
+        return $this->riskModel->getMatrixData($type, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function saveMitigation($riskId, $title, $details, $owner, $targetDate, $progress, $status, $controlDetails, $userId = 1)
+    public function saveMitigation($riskId, $title, $details, $owner, $targetDate, $progress, $status, $controlDetails, $userId = 1, ?int $tenantId = null)
     {
         if (empty($riskId)) {
             throw new \Exception("Valid Risk ID is required.");
         }
+        $tid = TenantContext::getCurrentTenantId($tenantId);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->riskModel->saveMitigation($riskId, $title, $details, $owner, $targetDate, $progress, $status, $controlDetails, $userId);
+            $success = $this->riskModel->saveMitigation($riskId, $title, $details, $owner, $targetDate, $progress, $status, $controlDetails, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -182,17 +192,17 @@ class RiskRegisterService
         }
     }
 
-    public function getHistory($riskId)
+    public function getHistory($riskId, ?int $tenantId = null)
     {
         if (empty($riskId)) {
             throw new \Exception("Valid Risk ID is required.");
         }
-        return $this->riskModel->getHistory($riskId);
+        return $this->riskModel->getHistory($riskId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportReport($search = null, $category = null, $riskLevel = null, $status = null, $treatment = null, $format = 'csv')
+    public function exportReport($search = null, $category = null, $riskLevel = null, $status = null, $treatment = null, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->riskModel->getList($search, $category, $riskLevel, $status, $treatment, null, 10000, 0);
+        $data = $this->riskModel->getList($search, $category, $riskLevel, $status, $treatment, null, 10000, 0, TenantContext::getCurrentTenantId($tenantId));
         $items = $data['items'];
 
         $filename = 'PrivacyHQ_Risk_Register_Report_' . date('Y-m-d');

@@ -19,7 +19,7 @@ class PolicyController extends BaseController
     {
         $this->checkPermission('view_dashboard');
         try {
-            $data = $this->policyService->getDashboardMetrics();
+            $data = $this->policyService->getDashboardMetrics($this->getTenantId());
             ApiResponse::success('Policy dashboard metrics loaded', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -43,7 +43,7 @@ class PolicyController extends BaseController
             $sortField = trim($_GET['sort'] ?? 'updated_at');
             $sortDir = trim($_GET['dir'] ?? 'DESC');
 
-            $data = $this->policyService->getList($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, $page, $pageSize, $sortField, $sortDir);
+            $data = $this->policyService->getList($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, $page, $pageSize, $sortField, $sortDir, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -58,7 +58,7 @@ class PolicyController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid or missing policy record ID.");
             }
-            $data = $this->policyService->getPolicyById($id);
+            $data = $this->policyService->getPolicyById($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -100,7 +100,7 @@ class PolicyController extends BaseController
                 $data['file_size'] = strlen($content);
             }
 
-            $id = $this->policyService->createPolicy($data, $this->getUserId());
+            $id = $this->policyService->createPolicy($data, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Policy document saved successfully!', ['id' => $id]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -138,15 +138,13 @@ class PolicyController extends BaseController
             $mime = finfo_file($finfo, $file['tmp_name']);
             finfo_close($finfo);
 
-            $allowedMimes = [
-                'application/pdf',
-                'text/plain',
-                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                'application/msword',
-                'application/octet-stream' // fallback
+            $extMimeMap = [
+                'pdf'  => ['application/pdf'],
+                'txt'  => ['text/plain'],
+                'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip'],
             ];
-            if (!in_array($mime, $allowedMimes)) {
-                throw new \Exception("Invalid file MIME content type: $mime");
+            if (!isset($extMimeMap[$ext]) || !in_array($mime, $extMimeMap[$ext], true)) {
+                throw new \Exception("Invalid file MIME content type '$mime' for .$ext.");
             }
 
             $uploadDir = __DIR__ . '/../../uploads/policies/';
@@ -184,11 +182,11 @@ class PolicyController extends BaseController
 
             if ($policyId > 0) {
                 // Uploading new version for existing policy
-                $verId = $this->policyService->uploadPolicyVersion($policyId, $data, $this->getUserId());
+                $verId = $this->policyService->uploadPolicyVersion($policyId, $data, $this->getUserId(), $this->getTenantId());
                 ApiResponse::success('New policy version uploaded successfully!', ['id' => $policyId, 'version_id' => $verId]);
             } else {
                 // Creating new policy with file
-                $id = $this->policyService->createPolicy($data, $this->getUserId());
+                $id = $this->policyService->createPolicy($data, $this->getUserId(), $this->getTenantId());
                 ApiResponse::success('Policy document uploaded successfully!', ['id' => $id]);
             }
         } catch (\Exception $e) {
@@ -204,7 +202,7 @@ class PolicyController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid or missing policy ID.");
             }
-            $data = $this->policyService->getVersions($id);
+            $data = $this->policyService->getVersions($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -218,9 +216,9 @@ class PolicyController extends BaseController
             $name = trim($_GET['name'] ?? '');
             $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: (int)($_GET['id'] ?? 0);
             if ($id > 0) {
-                $data = $this->policyService->getApprovalHistory($id);
+                $data = $this->policyService->getApprovalHistory($id, $this->getTenantId());
             } elseif (!empty($name)) {
-                $data = $this->policyService->getHistory($name);
+                $data = $this->policyService->getHistory($name, $this->getTenantId());
             } else {
                 throw new \Exception("Policy ID or policy name is required for history.");
             }
@@ -241,7 +239,7 @@ class PolicyController extends BaseController
                 throw new \Exception("Invalid or missing policy ID.");
             }
 
-            $this->policyService->submitForApproval($id, $comments, $this->getUserId());
+            $this->policyService->submitForApproval($id, $comments, $this->getUserId(), $this->getTenantId());
             ApiResponse::success("Policy document submitted for compliance approval!");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -264,7 +262,7 @@ class PolicyController extends BaseController
             if ($action === 'active') $action = 'approve';
             if ($action === 'archived') $action = 'reject';
 
-            $this->policyService->processApprovalAction($id, $action, $comments, $this->getUserId(), 'Compliance Approver');
+            $this->policyService->processApprovalAction($id, $action, $comments, $this->getUserId(), 'Compliance Approver', $this->getTenantId());
             ApiResponse::success("Policy approval action executed successfully!");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -280,7 +278,7 @@ class PolicyController extends BaseController
                 throw new \Exception("Invalid or missing policy ID.");
             }
 
-            $success = $this->policyService->deletePolicy($id, $this->getUserId());
+            $success = $this->policyService->deletePolicy($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Policy document deleted successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -296,7 +294,7 @@ class PolicyController extends BaseController
                 throw new \Exception("Invalid or missing policy ID.");
             }
 
-            $policy = $this->policyService->getPolicyById($id);
+            $policy = $this->policyService->getPolicyById($id, $this->getTenantId());
             $relativePath = $policy['document_path'];
 
             if (empty($relativePath)) {
@@ -311,12 +309,12 @@ class PolicyController extends BaseController
                 throw new \Exception("The document file was not found on the server. Path: " . htmlspecialchars($relativePath));
             }
 
-            // Ensure fullPath is within uploads/policies/ directory
-            if ($baseUploadDir && strpos($fullPath, $baseUploadDir) !== 0) {
+            // Ensure fullPath is strictly within uploads/policies/ directory
+            if ($baseUploadDir === false || strpos($fullPath, $baseUploadDir . DIRECTORY_SEPARATOR) !== 0) {
                 throw new \Exception("Security Violation: Path traversal attempt blocked.");
             }
 
-            $downloadName = !empty($policy['file_name']) ? $policy['file_name'] : basename($fullPath);
+            $downloadName = preg_replace('/[^A-Za-z0-9._-]/', '_', basename((string)(!empty($policy['file_name']) ? $policy['file_name'] : basename($fullPath)))) ?: 'policy_document';
 
             $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
             $contentType = 'application/octet-stream';
@@ -328,13 +326,9 @@ class PolicyController extends BaseController
                 $contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
             }
 
-            // Audit log download action
-            if (function_exists('log_audit_event')) {
-                log_audit_event($this->policyService, 'Policies', 'Download Document', $this->getUserId(), $id, null, $downloadName);
-            }
-
+            header('X-Content-Type-Options: nosniff');
             header('Content-Type: ' . $contentType);
-            header('Content-Disposition: attachment; filename="' . addslashes($downloadName) . '"');
+            header('Content-Disposition: attachment; filename="' . $downloadName . '"');
             header('Content-Length: ' . filesize($fullPath));
             header('Cache-Control: private, max-age=0, must-revalidate');
             header('Pragma: public');
@@ -364,7 +358,7 @@ class PolicyController extends BaseController
             $reviewDue = trim($_GET['review_due'] ?? '');
             $format = strtolower(trim($_GET['format'] ?? 'csv'));
 
-            $this->policyService->exportReport($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, $format);
+            $this->policyService->exportReport($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

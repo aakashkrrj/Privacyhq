@@ -3,6 +3,12 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class Policy
 {
     private $pdo;
@@ -12,11 +18,23 @@ class Policy
         $this->pdo = $pdo;
     }
 
+    private function tenantClause(string $table, string $alias = '', ?int $tenantId = null): array
+    {
+        if (!SchemaHelper::hasColumn($this->pdo, $table, 'tenant_id')) {
+            return ['', []];
+        }
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        return [" AND {$prefix}tenant_id = ?", [TenantContext::getCurrentTenantId($tenantId)]];
+    }
+
     /**
      * Create a new policy record
      */
-    public function create($data, $userId = 1)
+    public function create($data, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'privacy_policies', 'tenant_id');
+
         $title = trim($data['title'] ?? $data['policy_name'] ?? '');
         $category = trim($data['category'] ?? 'Data Privacy');
         $description = trim($data['description'] ?? '');
@@ -40,58 +58,110 @@ class Policy
         $nextId = ((int)$stmtCount->fetchColumn()) + 1;
         $policyCode = 'POL-' . str_pad($nextId, 4, '0', STR_PAD_LEFT);
 
-        $stmt = $this->pdo->prepare("
-            INSERT INTO privacy_policies 
-                (policy_code, policy_name, category, description, policy_owner, department, version, 
-                 effective_date, review_date, expiry_date, status, approval_status, document_path, 
-                 file_name, file_type, file_size, uploaded_by, created_at, updated_at)
-            VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-        ");
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO privacy_policies 
+                    (tenant_id, policy_code, policy_name, category, description, policy_owner, department, version, 
+                     effective_date, review_date, expiry_date, status, approval_status, document_path, 
+                     file_name, file_type, file_size, uploaded_by, created_at, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
 
-        $stmt->execute([
-            $policyCode,
-            $title,
-            $category,
-            $description,
-            $policyOwner,
-            $department,
-            $version,
-            $effectiveDate,
-            $reviewDate,
-            $expiryDate,
-            $status,
-            $approvalStatus,
-            $documentPath,
-            $fileName,
-            $fileType,
-            $fileSize,
-            $userId
-        ]);
+            $stmt->execute([
+                $tid,
+                $policyCode,
+                $title,
+                $category,
+                $description,
+                $policyOwner,
+                $department,
+                $version,
+                $effectiveDate,
+                $reviewDate,
+                $expiryDate,
+                $status,
+                $approvalStatus,
+                $documentPath,
+                $fileName,
+                $fileType,
+                $fileSize,
+                $userId
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO privacy_policies 
+                    (policy_code, policy_name, category, description, policy_owner, department, version, 
+                     effective_date, review_date, expiry_date, status, approval_status, document_path, 
+                     file_name, file_type, file_size, uploaded_by, created_at, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+
+            $stmt->execute([
+                $policyCode,
+                $title,
+                $category,
+                $description,
+                $policyOwner,
+                $department,
+                $version,
+                $effectiveDate,
+                $reviewDate,
+                $expiryDate,
+                $status,
+                $approvalStatus,
+                $documentPath,
+                $fileName,
+                $fileType,
+                $fileSize,
+                $userId
+            ]);
+        }
 
         $policyId = $this->pdo->lastInsertId();
 
         // Insert initial entry in policy_versions
-        $stmtVer = $this->pdo->prepare("
-            INSERT INTO policy_versions 
-                (policy_id, version_number, document_path, file_name, file_type, file_size, change_summary, uploaded_by, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-        ");
-        $stmtVer->execute([
-            $policyId,
-            $version,
-            $documentPath,
-            $fileName,
-            $fileType,
-            $fileSize,
-            $changeSummary,
-            $userId,
-            $status
-        ]);
+        if (SchemaHelper::hasColumn($this->pdo, 'policy_versions', 'tenant_id')) {
+            $stmtVer = $this->pdo->prepare("
+                INSERT INTO policy_versions 
+                    (tenant_id, policy_id, version_number, document_path, file_name, file_type, file_size, change_summary, uploaded_by, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            $stmtVer->execute([
+                $tid,
+                $policyId,
+                $version,
+                $documentPath,
+                $fileName,
+                $fileType,
+                $fileSize,
+                $changeSummary,
+                $userId,
+                $status
+            ]);
+        } else {
+            $stmtVer = $this->pdo->prepare("
+                INSERT INTO policy_versions 
+                    (policy_id, version_number, document_path, file_name, file_type, file_size, change_summary, uploaded_by, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            $stmtVer->execute([
+                $policyId,
+                $version,
+                $documentPath,
+                $fileName,
+                $fileType,
+                $fileSize,
+                $changeSummary,
+                $userId,
+                $status
+            ]);
+        }
         $versionId = $this->pdo->lastInsertId();
 
         // Insert audit entry in policy_approvals
-        $this->logApprovalAction($policyId, $versionId, 'Created Policy', $userId, 'Author', null, $status, "Policy document created with code {$policyCode}.");
+        $this->logApprovalAction($policyId, $versionId, 'Created Policy', $userId, 'Author', null, $status, "Policy document created with code {$policyCode}.", $tid);
 
         return $policyId;
     }
@@ -99,9 +169,10 @@ class Policy
     /**
      * Upload a new version for an existing policy
      */
-    public function uploadVersion($policyId, $data, $userId = 1)
+    public function uploadVersion($policyId, $data, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->findById($policyId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($policyId, $tid);
         if (!$existing) {
             throw new \Exception("Policy record not found.");
         }
@@ -122,6 +193,8 @@ class Policy
         $policyOwner = trim($data['policy_owner'] ?? $existing['policy_owner']);
         $description = trim($data['description'] ?? $existing['description']);
 
+        [$tClause, $tParams] = $this->tenantClause('privacy_policies', '', $tid);
+
         // Update privacy_policies table
         $stmt = $this->pdo->prepare("
             UPDATE privacy_policies 
@@ -140,10 +213,10 @@ class Policy
                 approval_status = ?,
                 updated_by = ?,
                 updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
 
-        $stmt->execute([
+        $stmt->execute(array_merge([
             $version,
             $category,
             $description,
@@ -158,29 +231,49 @@ class Policy
             $status,
             $approvalStatus,
             $userId,
-            $policyId
-        ]);
+            (int)$policyId
+        ], $tParams));
 
         // Insert new record into policy_versions
-        $stmtVer = $this->pdo->prepare("
-            INSERT INTO policy_versions 
-                (policy_id, version_number, document_path, file_name, file_type, file_size, change_summary, uploaded_by, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-        ");
-        $stmtVer->execute([
-            $policyId,
-            $version,
-            $documentPath,
-            $fileName,
-            $fileType,
-            $fileSize,
-            $changeSummary,
-            $userId,
-            $status
-        ]);
+        if (SchemaHelper::hasColumn($this->pdo, 'policy_versions', 'tenant_id')) {
+            $stmtVer = $this->pdo->prepare("
+                INSERT INTO policy_versions 
+                    (tenant_id, policy_id, version_number, document_path, file_name, file_type, file_size, change_summary, uploaded_by, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            $stmtVer->execute([
+                $tid,
+                $policyId,
+                $version,
+                $documentPath,
+                $fileName,
+                $fileType,
+                $fileSize,
+                $changeSummary,
+                $userId,
+                $status
+            ]);
+        } else {
+            $stmtVer = $this->pdo->prepare("
+                INSERT INTO policy_versions 
+                    (policy_id, version_number, document_path, file_name, file_type, file_size, change_summary, uploaded_by, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            $stmtVer->execute([
+                $policyId,
+                $version,
+                $documentPath,
+                $fileName,
+                $fileType,
+                $fileSize,
+                $changeSummary,
+                $userId,
+                $status
+            ]);
+        }
         $versionId = $this->pdo->lastInsertId();
 
-        $this->logApprovalAction($policyId, $versionId, 'Uploaded New Version', $userId, 'Author', $existing['status'], $status, "Uploaded version {$version}: {$changeSummary}");
+        $this->logApprovalAction($policyId, $versionId, 'Uploaded New Version', $userId, 'Author', $existing['status'], $status, "Uploaded version {$version}: {$changeSummary}", $tid);
 
         return $versionId;
     }
@@ -188,10 +281,16 @@ class Policy
     /**
      * Get paginated and filtered policy list
      */
-    public function getList($search = null, $statusFilter = null, $categoryFilter = null, $departmentFilter = null, $approvalFilter = null, $ownerFilter = null, $expiredFilter = null, $reviewDueFilter = null, $limit = 10, $offset = 0, $sortField = 'updated_at', $sortDir = 'DESC')
+    public function getList($search = null, $statusFilter = null, $categoryFilter = null, $departmentFilter = null, $approvalFilter = null, $ownerFilter = null, $expiredFilter = null, $reviewDueFilter = null, $limit = 10, $offset = 0, $sortField = 'updated_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $whereClauses = ["deleted_at IS NULL"];
         $params = [];
+
+        if (SchemaHelper::hasColumn($this->pdo, 'privacy_policies', 'tenant_id')) {
+            $whereClauses[] = "tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(policy_code LIKE ? OR policy_name LIKE ? OR description LIKE ? OR policy_owner LIKE ? OR department LIKE ? OR category LIKE ?)";
@@ -299,8 +398,9 @@ class Policy
     /**
      * Fetch single policy by ID
      */
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('privacy_policies', 'p', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT p.*,
                    COALESCE(p.policy_code, CONCAT('POL-', LPAD(p.id, 4, '0'))) AS policy_code,
@@ -308,41 +408,48 @@ class Policy
                    u.email AS creator_email, u.first_name AS creator_first, u.last_name AS creator_last
             FROM privacy_policies p
             LEFT JOIN users u ON p.uploaded_by = u.id
-            WHERE p.id = ? AND p.deleted_at IS NULL
+            WHERE p.id = ? AND p.deleted_at IS NULL{$tClause}
             LIMIT 1
         ");
-        $stmt->execute([(int)$id]);
+        $stmt->execute(array_merge([(int)$id], $tParams));
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Get complete version history timeline for a policy
      */
-    public function getVersions($policyId)
+    public function getVersions($policyId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (!$this->findById($policyId, $tid)) {
+            throw new \Exception("Policy record not found.");
+        }
+        [$tClause, $tParams] = $this->tenantClause('policy_versions', 'v', $tid);
         $stmt = $this->pdo->prepare("
             SELECT v.*, u.email AS uploader_email, u.first_name AS uploader_first, u.last_name AS uploader_last
             FROM policy_versions v
             LEFT JOIN users u ON v.uploaded_by = u.id
-            WHERE v.policy_id = ?
+            WHERE v.policy_id = ?{$tClause}
             ORDER BY v.id DESC
         ");
-        $stmt->execute([(int)$policyId]);
+        $stmt->execute(array_merge([(int)$policyId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Record approval action and update status
      */
-    public function recordApprovalAction($policyId, $action, $newStatus, $newApprovalStatus, $comments = '', $actorId = 1, $actorRole = 'Compliance Officer')
+    public function recordApprovalAction($policyId, $action, $newStatus, $newApprovalStatus, $comments = '', $actorId = 1, $actorRole = 'Compliance Officer', ?int $tenantId = null)
     {
-        $existing = $this->findById($policyId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($policyId, $tid);
         if (!$existing) {
             throw new \Exception("Policy record not found.");
         }
 
         $oldStatus = $existing['status'];
         $oldApproval = $existing['approval_status'];
+        [$tClause, $tParams] = $this->tenantClause('privacy_policies', '', $tid);
 
         $stmt = $this->pdo->prepare("
             UPDATE privacy_policies 
@@ -350,11 +457,11 @@ class Policy
                 approval_status = ?,
                 updated_by = ?,
                 updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
-        $stmt->execute([strtolower($newStatus), strtolower($newApprovalStatus), $actorId, $policyId]);
+        $stmt->execute(array_merge([strtolower($newStatus), strtolower($newApprovalStatus), $actorId, (int)$policyId], $tParams));
 
-        $this->logApprovalAction($policyId, null, $action, $actorId, $actorRole, $oldApproval, $newApprovalStatus, $comments);
+        $this->logApprovalAction($policyId, null, $action, $actorId, $actorRole, $oldApproval, $newApprovalStatus, $comments, $tid);
 
         return true;
     }
@@ -362,42 +469,58 @@ class Policy
     /**
      * Get approval history logs
      */
-    public function getApprovalHistory($policyId)
+    public function getApprovalHistory($policyId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (!$this->findById($policyId, $tid)) {
+            throw new \Exception("Policy record not found.");
+        }
+        [$tClause, $tParams] = $this->tenantClause('policy_approvals', 'a', $tid);
         $stmt = $this->pdo->prepare("
             SELECT a.*, u.email, u.first_name, u.last_name
             FROM policy_approvals a
             LEFT JOIN users u ON a.actor_id = u.id
-            WHERE a.policy_id = ?
+            WHERE a.policy_id = ?{$tClause}
             ORDER BY a.id DESC
         ");
-        $stmt->execute([(int)$policyId]);
+        $stmt->execute(array_merge([(int)$policyId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Log workflow action to policy_approvals
      */
-    public function logApprovalAction($policyId, $versionId, $action, $actorId = 1, $actorRole = 'Compliance Admin', $oldStatus = null, $newStatus = null, $comments = null)
+    public function logApprovalAction($policyId, $versionId, $action, $actorId = 1, $actorRole = 'Compliance Admin', $oldStatus = null, $newStatus = null, $comments = null, ?int $tenantId = null)
     {
         try {
-            $stmt = $this->pdo->prepare("
-                INSERT INTO policy_approvals (policy_id, version_id, action, actor_id, actor_role, old_status, new_status, comments, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
-            ");
-            $stmt->execute([$policyId, $versionId, $action, $actorId, $actorRole, $oldStatus, $newStatus, $comments]);
+            $tid = TenantContext::getCurrentTenantId($tenantId);
+            if (SchemaHelper::hasColumn($this->pdo, 'policy_approvals', 'tenant_id')) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO policy_approvals (tenant_id, policy_id, version_id, action, actor_id, actor_role, old_status, new_status, comments, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                ");
+                $stmt->execute([$tid, $policyId, $versionId, $action, $actorId, $actorRole, $oldStatus, $newStatus, $comments]);
+            } else {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO policy_approvals (policy_id, version_id, action, actor_id, actor_role, old_status, new_status, comments, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                ");
+                $stmt->execute([$policyId, $versionId, $action, $actorId, $actorRole, $oldStatus, $newStatus, $comments]);
+            }
         } catch (\Throwable $e) {}
     }
 
     /**
      * Soft delete policy
      */
-    public function delete($id, $userId = 1)
+    public function delete($id, $userId = 1, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("UPDATE privacy_policies SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?");
-        $success = $stmt->execute([(int)$id]);
-        if ($success) {
-            $this->logApprovalAction($id, null, 'Deleted Policy', $userId, 'Compliance Admin', null, 'archived', 'Policy document soft-deleted.');
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$tClause, $tParams] = $this->tenantClause('privacy_policies', '', $tid);
+        $stmt = $this->pdo->prepare("UPDATE privacy_policies SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL{$tClause}");
+        $success = $stmt->execute(array_merge([(int)$id], $tParams));
+        if ($success && $stmt->rowCount() > 0) {
+            $this->logApprovalAction($id, null, 'Deleted Policy', $userId, 'Compliance Admin', null, 'archived', 'Policy document soft-deleted.', $tid);
         }
         return $success;
     }
@@ -405,8 +528,9 @@ class Policy
     /**
      * Live database dashboard metrics (Row 109)
      */
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('privacy_policies', '', $tenantId);
         $kpiSql = "
             SELECT 
                 COUNT(*) AS total_policies,
@@ -419,50 +543,60 @@ class Policy
                 SUM(IF(expiry_date IS NOT NULL AND expiry_date < CURDATE() AND status != 'archived', 1, 0)) AS expired_policies,
                 SUM(IF(review_date IS NOT NULL AND review_date < CURDATE() AND status != 'archived', 1, 0)) AS review_due_policies
             FROM privacy_policies
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$tClause}
         ";
 
-        $data = $this->pdo->query($kpiSql)->fetch(\PDO::FETCH_ASSOC);
+        $stmtKpi = $this->pdo->prepare($kpiSql);
+        $stmtKpi->execute($tParams);
+        $data = $stmtKpi->fetch(\PDO::FETCH_ASSOC);
 
         // Category distribution
         $catSql = "
             SELECT category, COUNT(*) AS count 
             FROM privacy_policies 
-            WHERE deleted_at IS NULL AND category IS NOT NULL AND category != ''
+            WHERE deleted_at IS NULL AND category IS NOT NULL AND category != ''{$tClause}
             GROUP BY category
             ORDER BY count DESC
         ";
-        $catDist = $this->pdo->query($catSql)->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $stmtCat = $this->pdo->prepare($catSql);
+        $stmtCat->execute($tParams);
+        $catDist = $stmtCat->fetchAll(\PDO::FETCH_KEY_PAIR);
 
         // Department distribution
         $deptSql = "
             SELECT department, COUNT(*) AS count 
             FROM privacy_policies 
-            WHERE deleted_at IS NULL AND department IS NOT NULL AND department != ''
+            WHERE deleted_at IS NULL AND department IS NOT NULL AND department != ''{$tClause}
             GROUP BY department
             ORDER BY count DESC
         ";
-        $deptDist = $this->pdo->query($deptSql)->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $stmtDept = $this->pdo->prepare($deptSql);
+        $stmtDept->execute($tParams);
+        $deptDist = $stmtDept->fetchAll(\PDO::FETCH_KEY_PAIR);
 
         // Approval status distribution
         $apprSql = "
             SELECT COALESCE(approval_status, status) AS approval_status, COUNT(*) AS count 
             FROM privacy_policies 
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$tClause}
             GROUP BY COALESCE(approval_status, status)
             ORDER BY count DESC
         ";
-        $apprDist = $this->pdo->query($apprSql)->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $stmtAppr = $this->pdo->prepare($apprSql);
+        $stmtAppr->execute($tParams);
+        $apprDist = $stmtAppr->fetchAll(\PDO::FETCH_KEY_PAIR);
 
         // Recent policy updates
         $recentSql = "
             SELECT id, COALESCE(policy_code, CONCAT('POL-', LPAD(id, 4, '0'))) AS policy_code, policy_name, category, version, status, updated_at
             FROM privacy_policies
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$tClause}
             ORDER BY updated_at DESC
             LIMIT 5
         ";
-        $recent = $this->pdo->query($recentSql)->fetchAll(\PDO::FETCH_ASSOC);
+        $stmtRec = $this->pdo->prepare($recentSql);
+        $stmtRec->execute($tParams);
+        $recent = $stmtRec->fetchAll(\PDO::FETCH_ASSOC);
 
         return [
             'total_policies' => (int)($data['total_policies'] ?? 0),

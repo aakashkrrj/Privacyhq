@@ -1,8 +1,31 @@
 # Local development / secrets
+.env
+.env.local
+.env.*.local
 reset_local_admin.php
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+encryption_keys.json
+*.log
+
+# Database dumps and backups
+*_backup.sql
+*_dump.sql
 
 # QA / temporary test scripts
 scratch/
 
-# User-uploaded documents
-uploads/documents/
+# User-uploaded documents & runtime artifacts (preserve .htaccess protection files)
+uploads/documents/*
+!uploads/documents/.htaccess
+uploads/policies/*
+!uploads/policies/.htaccess
+uploads/dsr/*
+!uploads/dsr/.htaccess
+uploads/evidence/*
+!uploads/evidence/.htaccess
+uploads/profile/*
+!uploads/profile/.htaccess

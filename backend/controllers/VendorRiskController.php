@@ -19,7 +19,7 @@ class VendorRiskController extends BaseController
     {
         $this->checkPermission('view_dashboard');
         try {
-            $data = $this->vendorRiskService->getDashboardTelemetry();
+            $data = $this->vendorRiskService->getDashboardTelemetry($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -34,7 +34,7 @@ class VendorRiskController extends BaseController
             if (!$vendorId) {
                 throw new \Exception("Invalid Vendor ID.");
             }
-            $data = $this->vendorRiskService->getAssessment($vendorId);
+            $data = $this->vendorRiskService->getAssessment($vendorId, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -65,7 +65,8 @@ class VendorRiskController extends BaseController
                 $legalScore,
                 $complianceStatus,
                 $notes,
-                $this->getUserId()
+                $this->getUserId(),
+                $this->getTenantId()
             );
 
             ApiResponse::success('Vendor risk assessment saved and score recalculated successfully!', $result);
@@ -82,7 +83,7 @@ class VendorRiskController extends BaseController
             if (!$vendorId) {
                 throw new \Exception("Invalid Vendor ID.");
             }
-            $data = $this->vendorRiskService->getHistory($vendorId);
+            $data = $this->vendorRiskService->getHistory($vendorId, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -99,7 +100,7 @@ class VendorRiskController extends BaseController
             $compliance = trim($_GET['compliance_status'] ?? '');
             $page = filter_input(INPUT_GET, 'p', FILTER_VALIDATE_INT) ?: 1;
 
-            $data = $this->vendorRiskService->getRiskList($search, $category, $risk, $compliance, $page);
+            $data = $this->vendorRiskService->getRiskList($search, $category, $risk, $compliance, $page, 10, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -116,7 +117,7 @@ class VendorRiskController extends BaseController
             $compliance = trim($_GET['compliance_status'] ?? '');
             $format = strtolower(trim($_GET['format'] ?? 'csv'));
 
-            $this->vendorRiskService->exportRiskReport($search, $category, $risk, $compliance, $format);
+            $this->vendorRiskService->exportRiskReport($search, $category, $risk, $compliance, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

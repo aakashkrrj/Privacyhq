@@ -19,7 +19,7 @@ class RopaController extends BaseController
     {
         $this->checkPermission('manage_ropa');
         try {
-            $data = $this->ropaService->getDashboardMetrics();
+            $data = $this->ropaService->getDashboardMetrics($this->getTenantId());
             ApiResponse::success('ROPA dashboard telemetry metrics loaded', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -41,7 +41,7 @@ class RopaController extends BaseController
             $sortField = trim($_GET['sort'] ?? 'created_at');
             $sortDir = trim($_GET['dir'] ?? 'DESC');
 
-            $data = $this->ropaService->getList($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, $page, $pageSize, $sortField, $sortDir);
+            $data = $this->ropaService->getList($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, $page, $pageSize, $sortField, $sortDir, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -56,7 +56,7 @@ class RopaController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid or missing ROPA record ID.");
             }
-            $data = $this->ropaService->findById($id);
+            $data = $this->ropaService->findById($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -95,7 +95,7 @@ class RopaController extends BaseController
                 'review_date' => trim($_POST['review_date'] ?? '')
             ];
 
-            $id = $this->ropaService->createRopa($data, $this->getUserId());
+            $id = $this->ropaService->createRopa($data, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('ROPA processing activity created successfully', ['id' => $id]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -139,7 +139,7 @@ class RopaController extends BaseController
                 'review_date' => trim($_POST['review_date'] ?? '')
             ];
 
-            $success = $this->ropaService->updateRopa($id, $data, $this->getUserId());
+            $success = $this->ropaService->updateRopa($id, $data, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('ROPA processing activity updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -155,7 +155,7 @@ class RopaController extends BaseController
                 throw new \Exception("Invalid or missing ROPA record ID.");
             }
 
-            $success = $this->ropaService->deleteRopa($id, $this->getUserId());
+            $success = $this->ropaService->deleteRopa($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('ROPA processing activity deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -171,7 +171,7 @@ class RopaController extends BaseController
                 throw new \Exception("Invalid or missing ROPA record ID.");
             }
 
-            $data = $this->ropaService->getHistory($id);
+            $data = $this->ropaService->getHistory($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -190,7 +190,7 @@ class RopaController extends BaseController
             $overdue = trim($_GET['overdue'] ?? '');
             $format = strtolower(trim($_GET['format'] ?? 'csv'));
 
-            $this->ropaService->exportReport($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, $format);
+            $this->ropaService->exportReport($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

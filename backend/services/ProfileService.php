@@ -1,6 +1,12 @@
 <?php
 namespace Backend\Services;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class ProfileService {
     private $pdo;
 
@@ -11,7 +17,19 @@ class ProfileService {
     /**
      * Update user profile information.
      */
-    public function updateProfile($userId, $firstName, $lastName, $email, $phone, $designation, $department, $profileImage = null) {
+    public function updateProfile($userId, $firstName, $lastName, $email, $phone, $designation, $department, $profileImage = null, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
+
+        // Verify user belongs to active tenant
+        if ($hasTenant) {
+            $chk = $this->pdo->prepare("SELECT id FROM users WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL LIMIT 1");
+            $chk->execute([(int)$userId, $tid]);
+            if (!$chk->fetchColumn()) {
+                throw new \Exception("User account not found for active tenant.");
+            }
+        }
+
         // Validate email uniqueness
         $stmt = $this->pdo->prepare("SELECT id FROM users WHERE email = ? AND id != ?");
         $stmt->execute([$email, $userId]);
@@ -20,11 +38,14 @@ class ProfileService {
         }
 
         if ($profileImage) {
-            $sql = "UPDATE users SET first_name = ?, last_name = ?, email = ?, phone = ?, designation = ?, department = ?, profile_image = ? WHERE id = ?";
+            $sql = "UPDATE users SET first_name = ?, last_name = ?, email = ?, phone = ?, designation = ?, department = ?, profile_image = ? WHERE id = ?" . ($hasTenant ? " AND tenant_id = ?" : "");
             $params = [$firstName, $lastName, $email, $phone, $designation, $department, $profileImage, $userId];
         } else {
-            $sql = "UPDATE users SET first_name = ?, last_name = ?, email = ?, phone = ?, designation = ?, department = ? WHERE id = ?";
+            $sql = "UPDATE users SET first_name = ?, last_name = ?, email = ?, phone = ?, designation = ?, department = ? WHERE id = ?" . ($hasTenant ? " AND tenant_id = ?" : "");
             $params = [$firstName, $lastName, $email, $phone, $designation, $department, $userId];
+        }
+        if ($hasTenant) {
+            $params[] = $tid;
         }
 
         $stmtUpdate = $this->pdo->prepare($sql);
@@ -48,10 +69,13 @@ class ProfileService {
     /**
      * Change user password.
      */
-    public function changePassword($userId, $currentPassword, $newPassword) {
-        // Verify current password matches
-        $stmt = $this->pdo->prepare("SELECT password_hash FROM users WHERE id = ?");
-        $stmt->execute([$userId]);
+    public function changePassword($userId, $currentPassword, $newPassword, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
+
+        // Verify current password matches within active tenant
+        $stmt = $this->pdo->prepare("SELECT password_hash FROM users WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : ""));
+        $stmt->execute($hasTenant ? [$userId, $tid] : [$userId]);
         $user = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         if (!$user || !password_verify($currentPassword, $user['password_hash'])) {
@@ -60,8 +84,8 @@ class ProfileService {
 
         // Invalidate all other sessions by changing password
         $newHash = password_hash($newPassword, PASSWORD_BCRYPT);
-        $stmtUpdate = $this->pdo->prepare("UPDATE users SET password_hash = ? WHERE id = ?");
-        $stmtUpdate->execute([$newHash, $userId]);
+        $stmtUpdate = $this->pdo->prepare("UPDATE users SET password_hash = ? WHERE id = ?" . ($hasTenant ? " AND tenant_id = ?" : ""));
+        $stmtUpdate->execute($hasTenant ? [$newHash, $userId, $tid] : [$newHash, $userId]);
 
         // Log audit event
         if (function_exists('log_audit_event')) {

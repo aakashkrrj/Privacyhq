@@ -1,0 +1,2 @@
+entity_type,entity_id,language_code,version,title,summary_text,purpose_description,data_categories_text,retention_text,withdrawal_instructions,approval_status
+notice,1,hi,1.0,व्यक्तिगत डेटा प्रसंस्करण हेतु सहमति सूचना,"हम आपकी सहमति के आधार पर केवल निर्दिष्ट उद्देश्यों के लिए व्यक्तिगत डेटा एकत्र एवं संसाधित करते हैं।","","संपर्क एवं पहचान विवरण","निर्दिष्ट उद्देश्य पूर्ण होने तक या सहमति वापस लेने तक","नागरिक पोर्टल में 'सहमति वापस लें' बटन पर क्लिक करें।",approved

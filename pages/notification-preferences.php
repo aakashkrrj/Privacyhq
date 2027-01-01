@@ -7,20 +7,18 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 $user_id = (int)($_SESSION['user_id'] ?? 1);
+$tid = \Backend\Core\TenantContext::getCurrentTenantId();
+$hasNotifTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'notifications', 'tenant_id');
 
-// Fetch user notifications for Notification Center
+// Fetch user notifications for Notification Center (tenant-scoped)
 $all_notifications = [];
-if (isset($conn) && !$conn->connect_error) {
-    $stmt = $conn->prepare("SELECT id, title, message, type, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC");
-    if ($stmt) {
-        $stmt->bind_param("i", $user_id);
-        $stmt->execute();
-        $res = $stmt->get_result();
-        while ($row = $res->fetch_assoc()) {
-            $all_notifications[] = $row;
-        }
-        $stmt->close();
-    }
+if (isset($pdo)) {
+    $stmt = $pdo->prepare(
+        "SELECT id, title, message, type, is_read, created_at FROM notifications WHERE user_id = ?"
+        . ($hasNotifTenant ? " AND tenant_id = ?" : "") . " ORDER BY created_at DESC"
+    );
+    $stmt->execute($hasNotifTenant ? [$user_id, $tid] : [$user_id]);
+    $all_notifications = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 ?>
 

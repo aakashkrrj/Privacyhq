@@ -19,7 +19,7 @@ class RiskRegisterController extends BaseController
     {
         $this->checkPermission('view_dashboard');
         try {
-            $data = $this->riskService->getDashboardMetrics();
+            $data = $this->riskService->getDashboardMetrics($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -38,7 +38,7 @@ class RiskRegisterController extends BaseController
             $owner = trim($_GET['owner'] ?? '');
             $page = filter_input(INPUT_GET, 'p', FILTER_VALIDATE_INT) ?: 1;
 
-            $data = $this->riskService->getList($search, $category, $riskLevel, $status, $treatment, $owner, $page);
+            $data = $this->riskService->getList($search, $category, $riskLevel, $status, $treatment, $owner, $page, 10, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -53,7 +53,7 @@ class RiskRegisterController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid Risk ID.");
             }
-            $data = $this->riskService->findById($id);
+            $data = $this->riskService->findById($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -65,7 +65,7 @@ class RiskRegisterController extends BaseController
         $this->checkPermission('view_dashboard');
         try {
             $data = [
-                'assessment_id' => filter_input(INPUT_POST, 'assessment_id', FILTER_VALIDATE_INT) ?: 1,
+                'assessment_id' => filter_input(INPUT_POST, 'assessment_id', FILTER_VALIDATE_INT) ?: null,
                 'title' => trim($_POST['title'] ?? ($_POST['description'] ?? '')),
                 'category' => trim($_POST['category'] ?? 'Data Privacy'),
                 'risk_source' => trim($_POST['risk_source'] ?? 'Internal Audit'),
@@ -82,7 +82,7 @@ class RiskRegisterController extends BaseController
                 'mitigation' => trim($_POST['mitigation'] ?? ($_POST['mitigation_plan'] ?? ''))
             ];
 
-            $id = $this->riskService->createRisk($data, $this->getUserId());
+            $id = $this->riskService->createRisk($data, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Risk record created successfully', ['id' => $id]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -115,7 +115,7 @@ class RiskRegisterController extends BaseController
                 'mitigation' => trim($_POST['mitigation'] ?? '')
             ];
 
-            $success = $this->riskService->updateRisk($id, $data, $this->getUserId());
+            $success = $this->riskService->updateRisk($id, $data, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Risk record updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -131,7 +131,7 @@ class RiskRegisterController extends BaseController
                 throw new \Exception("Invalid Risk ID.");
             }
 
-            $success = $this->riskService->deleteRisk($id, $this->getUserId());
+            $success = $this->riskService->deleteRisk($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Risk record deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -143,7 +143,7 @@ class RiskRegisterController extends BaseController
         $this->checkPermission('view_dashboard');
         try {
             $type = strtolower(trim($_GET['type'] ?? 'residual'));
-            $data = $this->riskService->getMatrixData($type);
+            $data = $this->riskService->getMatrixData($type, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -167,7 +167,7 @@ class RiskRegisterController extends BaseController
             $status = trim($_POST['status'] ?? 'In Progress');
             $controlDetails = trim($_POST['control_details'] ?? '');
 
-            $success = $this->riskService->saveMitigation($riskId, $title, $details, $owner, $targetDate, $progress, $status, $controlDetails, $this->getUserId());
+            $success = $this->riskService->saveMitigation($riskId, $title, $details, $owner, $targetDate, $progress, $status, $controlDetails, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Mitigation plan saved successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -183,7 +183,7 @@ class RiskRegisterController extends BaseController
                 throw new \Exception("Invalid Risk ID.");
             }
 
-            $data = $this->riskService->getHistory($id);
+            $data = $this->riskService->getHistory($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -201,7 +201,7 @@ class RiskRegisterController extends BaseController
             $treatment = trim($_GET['treatment_strategy'] ?? '');
             $format = strtolower(trim($_GET['format'] ?? 'csv'));
 
-            $this->riskService->exportReport($search, $category, $riskLevel, $status, $treatment, $format);
+            $this->riskService->exportReport($search, $category, $riskLevel, $status, $treatment, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

@@ -362,10 +362,15 @@ async function openRetentionModal() {
         const data = await res.json();
         if ((data.status === 'success' || data.success) && data.data) {
             const r = data.data;
-            document.getElementById('ret_days').value = r.retention_days || 90;
-            document.getElementById('ret_auto_purge').checked = !!r.auto_purge_enabled;
+            const daysSelect = document.getElementById('ret_days');
+            const daysVal = Math.max(2557, parseInt(r.retention_days || 2557, 10));
+            if (daysSelect) {
+                const hasOpt = Array.from(daysSelect.options).some(opt => parseInt(opt.value, 10) === daysVal);
+                daysSelect.value = hasOpt ? String(daysVal) : '2557';
+            }
+            document.getElementById('ret_auto_purge').checked = !!Number(r.auto_purge_enabled);
 
-            document.getElementById('ret_status_summary').innerText = `Active Retention: ${r.retention_days} Days | Auto-Purge: ${r.auto_purge_enabled ? 'ENABLED' : 'DISABLED'}`;
+            document.getElementById('ret_status_summary').innerText = `Active Retention: ${r.retention_days} Days (Min Floor: ${r.min_compliance_retention_days || 2557} Days) | Auto-Purge: ${Number(r.auto_purge_enabled) ? 'ENABLED' : 'DISABLED'}`;
             document.getElementById('ret_last_purge').innerText = `Last Purge Execution: ${r.last_purge_at || 'Never'}`;
         }
     } catch (e) {
@@ -406,6 +411,31 @@ async function executePurgeNow() {
     }
 }
 
+async function verifyAuditIntegrity() {
+    try {
+        const res = await fetch('backend/api/audit-logs/verify-integrity.php');
+        const data = await res.json();
+        if ((data.status === 'success' || data.success) && data.data) {
+            const al = data.data.audit_logs || {};
+            const ch = data.data.consent_history || {};
+            alert(
+                `Audit Hash-Chain Verification:\n` +
+                `- audit_logs: ${al.chain_enabled ? (al.verified ? 'VERIFIED' : 'BROKEN') : 'Not migrated'} (${al.checked_count || 0} rows checked)\n` +
+                `- consent_history: ${ch.chain_enabled ? (ch.verified ? 'VERIFIED' : 'BROKEN') : 'Not migrated'} (${ch.checked_count || 0} rows checked)\n\n` +
+                `Note: Hash chaining detects DB row tampering; pair with restricted DB privileges and WORM archive exports.`
+            );
+        } else {
+            alert('Error: ' + (data.message || 'Unable to verify audit hash chain.'));
+        }
+    } catch (e) {
+        alert('Network error verifying audit integrity.');
+    }
+}
+
+function exportWormArchive() {
+    window.open('backend/api/audit-logs/worm-export.php', '_blank');
+}
+
 // Global Scope Exports
 window.loadDashboard = loadDashboard;
 window.loadAuditLogs = loadAuditLogs;
@@ -420,6 +450,8 @@ window.closeRetentionModal = closeRetentionModal;
 window.openPurgeModal = openPurgeModal;
 window.closePurgeModal = closePurgeModal;
 window.executePurgeNow = executePurgeNow;
+window.verifyAuditIntegrity = verifyAuditIntegrity;
+window.exportWormArchive = exportWormArchive;
 
 document.addEventListener('DOMContentLoaded', () => {
     loadDashboard();

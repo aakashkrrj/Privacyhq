@@ -9,7 +9,7 @@ class CookieGovernanceController extends BaseController {
 
     public function __construct($cookieService) {
         $this->cookieService = $cookieService;
-        $this->checkPermission('view_dashboard');
+        $this->checkAnyPermission(['view_cookie_governance', 'view_dashboard']);
     }
 
     public function index() {
@@ -18,7 +18,7 @@ class CookieGovernanceController extends BaseController {
 
     public function getDashboard() {
         try {
-            $data = $this->cookieService->getDashboard();
+            $data = $this->cookieService->getDashboard($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -27,7 +27,7 @@ class CookieGovernanceController extends BaseController {
 
     public function listDomains() {
         try {
-            $data = $this->cookieService->getDomains();
+            $data = $this->cookieService->getDomains($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -40,7 +40,7 @@ class CookieGovernanceController extends BaseController {
             $desc = $_POST['description'] ?? '';
             $userId = $this->getUserId();
 
-            $domainId = $this->cookieService->addDomain($domain, $desc, $userId);
+            $domainId = $this->cookieService->addDomain($domain, $desc, $userId, $this->getTenantId());
             ApiResponse::success('Website domain registered successfully', ['domain_id' => $domainId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -60,7 +60,7 @@ class CookieGovernanceController extends BaseController {
             $page = (int)($_GET['p'] ?? ($_GET['page'] ?? 1)) ?: 1;
             $pageSize = (int)($_GET['limit'] ?? ($_GET['page_size'] ?? 10)) ?: 10;
 
-            $data = $this->cookieService->getCookies($search, $category, $partyType, $status, $riskLevel, $provider, $sortBy, $sortOrder, $page, $pageSize);
+            $data = $this->cookieService->getCookies($search, $category, $partyType, $status, $riskLevel, $provider, $sortBy, $sortOrder, $page, $pageSize, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -69,7 +69,7 @@ class CookieGovernanceController extends BaseController {
 
     public function createCookie() {
         try {
-            $cookieId = $this->cookieService->createCookie($_POST, $this->getUserId());
+            $cookieId = $this->cookieService->createCookie($_POST, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Cookie created successfully', ['id' => $cookieId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -80,7 +80,7 @@ class CookieGovernanceController extends BaseController {
         try {
             $id = (int)($_POST['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Cookie ID");
-            $this->cookieService->updateCookie($id, $_POST, $this->getUserId());
+            $this->cookieService->updateCookie($id, $_POST, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Cookie updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -91,7 +91,7 @@ class CookieGovernanceController extends BaseController {
         try {
             $id = (int)($_POST['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Cookie ID");
-            $this->cookieService->deleteCookie($id, $this->getUserId());
+            $this->cookieService->deleteCookie($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Cookie deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -100,7 +100,7 @@ class CookieGovernanceController extends BaseController {
 
     public function listCategories() {
         try {
-            $data = $this->cookieService->getCategories();
+            $data = $this->cookieService->getCategories($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -109,7 +109,7 @@ class CookieGovernanceController extends BaseController {
 
     public function createCategory() {
         try {
-            $catId = $this->cookieService->createCategory($_POST, $this->getUserId());
+            $catId = $this->cookieService->createCategory($_POST, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Category created successfully', ['id' => $catId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -120,7 +120,7 @@ class CookieGovernanceController extends BaseController {
         try {
             $id = (int)($_POST['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Category ID");
-            $this->cookieService->updateCategory($id, $_POST, $this->getUserId());
+            $this->cookieService->updateCategory($id, $_POST, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Category updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -131,7 +131,7 @@ class CookieGovernanceController extends BaseController {
         try {
             $id = (int)($_POST['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Category ID");
-            $this->cookieService->deleteCategory($id, $this->getUserId());
+            $this->cookieService->deleteCategory($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Category deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -142,7 +142,7 @@ class CookieGovernanceController extends BaseController {
         try {
             $cookieIds = $_POST['cookie_ids'] ?? [];
             $targetCategoryId = (int)($_POST['category_id'] ?? 0);
-            $this->cookieService->reassignCookiesCategory($cookieIds, $targetCategoryId, $this->getUserId());
+            $this->cookieService->reassignCookiesCategory($cookieIds, $targetCategoryId, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Cookies reassigned successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -160,7 +160,7 @@ class CookieGovernanceController extends BaseController {
                 throw new \Exception("Cookie ID and Category classification are required.");
             }
 
-            $this->cookieService->updateClassification($cookieId, $category, $description, $userId);
+            $this->cookieService->updateClassification($cookieId, $category, $description, $userId, $this->getTenantId());
             ApiResponse::success('Cookie classification updated successfully.');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -173,9 +173,9 @@ class CookieGovernanceController extends BaseController {
             $domain = trim($_POST['domain'] ?? ($_GET['domain'] ?? 'privacyhq.com'));
 
             if ($action === 'status') {
-                $data = $this->cookieService->getScannerState($domain);
+                $data = $this->cookieService->getScannerState($domain, $this->getTenantId());
             } else {
-                $data = $this->cookieService->controlScan($action, $domain, $this->getUserId());
+                $data = $this->cookieService->controlScan($action, $domain, $this->getUserId(), $this->getTenantId());
             }
 
             ApiResponse::success('Scanner status updated', $data);
@@ -194,10 +194,10 @@ class CookieGovernanceController extends BaseController {
             $domain = trim($_REQUEST['domain'] ?? 'privacyhq.com');
 
             if ($method === 'POST') {
-                $this->cookieService->updateBannerConfig($_POST, $this->getUserId());
+                $this->cookieService->updateBannerConfig($_POST, $this->getUserId(), $this->getTenantId());
                 ApiResponse::success('Banner configuration saved successfully');
             } else {
-                $data = $this->cookieService->getBannerConfig($domain);
+                $data = $this->cookieService->getBannerConfig($domain, $this->getTenantId());
                 ApiResponse::success('Success', $data);
             }
         } catch (\Exception $e) {
@@ -221,10 +221,10 @@ class CookieGovernanceController extends BaseController {
                 $categories = $_POST['categories'] ?? [];
                 $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
                 $ua = $_SERVER['HTTP_USER_AGENT'] ?? 'Browser';
-                $this->cookieService->logConsent($choice, $categories, $this->getUserId(), $ip, $ua);
+                $this->cookieService->logConsent($choice, $categories, $this->getUserId(), $ip, $ua, $this->getTenantId());
                 ApiResponse::success('Consent preference recorded');
             } else {
-                $logs = $this->cookieService->getConsentLogs($this->getUserId());
+                $logs = $this->cookieService->getConsentLogs($this->getUserId(), $this->getTenantId());
                 ApiResponse::success('Success', $logs);
             }
         } catch (\Exception $e) {
@@ -243,7 +243,7 @@ class CookieGovernanceController extends BaseController {
             $search = trim($_GET['search'] ?? '');
             $category = trim($_GET['category'] ?? '');
 
-            $this->cookieService->exportData($format, $reportType, $search, $category);
+            $this->cookieService->exportData($format, $reportType, $search, $category, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

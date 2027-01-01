@@ -13,6 +13,9 @@ $csrfToken = htmlspecialchars($_SESSION['csrf_token'] ?? '');
             <p class="text-xs md:text-sm text-gray-500 mt-1">Enterprise privacy management, identity verification, SLA tracking, and data subject request processing.</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+            <a href="public/dsar-portal.php" target="_blank" class="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-xl hover:bg-indigo-100 transition shadow-sm">
+                Citizen DSAR Portal
+            </a>
             <button onclick="openDsrModal()" class="inline-flex items-center justify-center px-4 py-2 text-xs md:text-sm font-semibold text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 transition shadow-sm">
                 + Log New Request
             </button>
@@ -136,8 +139,10 @@ $csrfToken = htmlspecialchars($_SESSION['csrf_token'] ?? '');
                         <option value="access">Access</option>
                         <option value="erasure">Erasure</option>
                         <option value="portability">Portability</option>
-                        <option value="rectification">Rectification</option>
+                        <option value="rectification">Rectification / Correction</option>
                         <option value="objection">Objection</option>
+                        <option value="nomination">Nomination (Sec. 14)</option>
+                        <option value="grievance">Grievance Redressal</option>
                     </select>
                 </div>
 
@@ -252,8 +257,10 @@ $csrfToken = htmlspecialchars($_SESSION['csrf_token'] ?? '');
                         <option value="access">Access Request</option>
                         <option value="erasure">Erasure / Deletion</option>
                         <option value="portability">Data Portability</option>
-                        <option value="rectification">Rectification</option>
+                        <option value="rectification">Rectification / Correction</option>
                         <option value="objection">Objection to Processing</option>
+                        <option value="nomination">Nomination (Sec. 14)</option>
+                        <option value="grievance">Grievance Redressal</option>
                     </select>
                 </div>
                 <div>

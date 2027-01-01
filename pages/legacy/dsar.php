@@ -1,31 +1,58 @@
 <?php
-// governance/pages/dsar.php
-require_once __DIR__ . '/../includes/db.php';
-include_once __DIR__ . '/../includes/bottom-nav.php';
-include_once __DIR__ . '/audit-logs.php';
+// governance/pages/legacy/dsar.php
+require_once __DIR__ . '/../../includes/db.php';
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (empty($_SESSION['user_id'])) {
+    header('Location: ../../login.php');
+    exit;
+}
+if (function_exists('require_permission')) {
+    require_permission('manage_dsr');
+}
+include_once __DIR__ . '/../../includes/bottom-nav.php';
 
 /** @var PDO $pdo */
-
+$tid = \Backend\Core\TenantContext::getCurrentTenantId();
 $message = '';
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_request'])) {
-    $subject_email = trim($_POST['subject_email'] ?? '');
-    $request_type  = trim($_POST['request_type'] ?? 'Data Export');
-    $due_date      = trim($_POST['due_date'] ?? date('Y-m-d', strtotime('+30 days')));
+$hasLegacyTable = \Backend\Core\SchemaHelper::hasTable($pdo, 'dsar_requests');
 
-    if (!empty($subject_email)) {
-        if (isset($pdo)) {
-            $stmt = $pdo->prepare("INSERT INTO dsar_requests (subject_email, request_type, due_date) VALUES (?, ?, ?)");
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['add_request'])) {
+    $csrfToken = $_POST['csrf_token'] ?? '';
+    if (!verify_csrf_token(is_string($csrfToken) ? $csrfToken : '')) {
+        $message = 'CSRF token validation failed.';
+    } elseif ($hasLegacyTable) {
+        $subject_email = trim($_POST['subject_email'] ?? '');
+        $request_type  = trim($_POST['request_type'] ?? 'Data Export');
+        $due_date      = trim($_POST['due_date'] ?? date('Y-m-d', strtotime('+30 days')));
+
+        if (!empty($subject_email)) {
+            if (\Backend\Core\SchemaHelper::hasColumn($pdo, 'dsar_requests', 'tenant_id')) {
+                $stmt = $pdo->prepare("INSERT INTO dsar_requests (tenant_id, subject_email, request_type, due_date) VALUES (?, ?, ?, ?)");
+                $stmt->execute([$tid, $subject_email, $request_type, $due_date]);
+            } else {
+                $stmt = $pdo->prepare("INSERT INTO dsar_requests (subject_email, request_type, due_date) VALUES (?, ?, ?)");
+                $stmt->execute([$subject_email, $request_type, $due_date]);
+            }
             if (function_exists('log_audit_event')) {
-    log_audit_event('admin@privacyhq.io', 'Created DSAR Request', 'DSAR', 'Info', "Subject: $subject_email");
-}
+                log_audit_event($pdo, 'DSAR', 'Created DSAR Request', (int)$_SESSION['user_id'], $pdo->lastInsertId(), null, "Subject: $subject_email");
+            }
+            $message = 'Request recorded successfully.';
         }
     }
 }
 
 $requests = [];
 try {
-    if (isset($pdo)) {
-        $requests = $pdo->query("SELECT * FROM dsar_requests ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
+    if ($hasLegacyTable) {
+        if (\Backend\Core\SchemaHelper::hasColumn($pdo, 'dsar_requests', 'tenant_id')) {
+            $stmtReq = $pdo->prepare("SELECT * FROM dsar_requests WHERE tenant_id = ? ORDER BY created_at DESC");
+            $stmtReq->execute([$tid]);
+            $requests = $stmtReq->fetchAll(PDO::FETCH_ASSOC);
+        } else {
+            $requests = $pdo->query("SELECT * FROM dsar_requests ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
+        }
     }
 } catch (Exception $e) {}
 ?>
@@ -53,6 +80,7 @@ try {
         <div class="card p-4 border-0 shadow-sm mb-4">
             <h5 class="fw-bold mb-3">+ Log Customer DSAR Request</h5>
             <form method="POST">
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
                 <div class="row g-3">
                     <div class="col-md-4">
                         <label class="form-label fw-semibold">Subject / User Email</label>

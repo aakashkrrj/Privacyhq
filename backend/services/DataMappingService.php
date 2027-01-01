@@ -1,6 +1,10 @@
 <?php
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class DataMappingService {
     private $pdo;
     private $model;
@@ -10,32 +14,33 @@ class DataMappingService {
         $this->model = $model ?: new \Backend\Models\DataMapping($pdo);
     }
 
-    public function getDashboard() {
-        return $this->model->getDashboardMetrics();
+    public function getDashboard(?int $tenantId = null) {
+        return $this->model->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getActivities($search = '', $department = '', $riskLevel = '', $status = '', $sortBy = 'id', $sortOrder = 'DESC', $page = 1, $pageSize = 10) {
+    public function getActivities($search = '', $department = '', $riskLevel = '', $status = '', $sortBy = 'id', $sortOrder = 'DESC', $page = 1, $pageSize = 10, ?int $tenantId = null) {
         $offset = ($page - 1) * $pageSize;
-        return $this->model->getActivities($search, $department, $riskLevel, $status, $sortBy, $sortOrder, $pageSize, $offset);
+        return $this->model->getActivities($search, $department, $riskLevel, $status, $sortBy, $sortOrder, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getActivity($id) {
-        $activity = $this->model->getActivityById($id);
+    public function getActivity($id, ?int $tenantId = null) {
+        $activity = $this->model->getActivityById($id, TenantContext::getCurrentTenantId($tenantId));
         if (!$activity) {
             throw new \Exception("Processing Activity record not found.");
         }
         return $activity;
     }
 
-    public function createActivity($data, $userId) {
+    public function createActivity($data, $userId, ?int $tenantId = null) {
         $activityName = trim($data['activity_name'] ?? '');
         if (empty($activityName)) {
             throw new \Exception("Processing Activity Name is required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         try {
             $this->pdo->beginTransaction();
-            $id = $this->model->createActivity($data);
+            $id = $this->model->createActivity($data, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Mapping', 'Create Processing Activity', $userId, $id, null, json_encode(['name' => $activityName]));
@@ -49,8 +54,9 @@ class DataMappingService {
         }
     }
 
-    public function updateActivity($id, $data, $userId) {
-        $existing = $this->model->getActivityById($id);
+    public function updateActivity($id, $data, $userId, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->model->getActivityById($id, $tid);
         if (!$existing) {
             throw new \Exception("Processing Activity not found.");
         }
@@ -62,7 +68,7 @@ class DataMappingService {
 
         try {
             $this->pdo->beginTransaction();
-            $this->model->updateActivity($id, $data);
+            $this->model->updateActivity($id, $data, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Mapping', 'Update Processing Activity', $userId, $id, json_encode(['name' => $existing['activity_name']]), json_encode(['name' => $activityName]));
@@ -76,15 +82,16 @@ class DataMappingService {
         }
     }
 
-    public function deleteActivity($id, $userId) {
-        $existing = $this->model->getActivityById($id);
+    public function deleteActivity($id, $userId, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->model->getActivityById($id, $tid);
         if (!$existing) {
             throw new \Exception("Processing Activity not found.");
         }
 
         try {
             $this->pdo->beginTransaction();
-            $this->model->deleteActivity($id);
+            $this->model->deleteActivity($id, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Mapping', 'Delete Processing Activity', $userId, $id, json_encode(['name' => $existing['activity_name']]), null);
@@ -98,21 +105,22 @@ class DataMappingService {
         }
     }
 
-    public function getFlows($search = '', $source = '', $risk = '', $encryption = '', $page = 1, $pageSize = 20) {
+    public function getFlows($search = '', $source = '', $risk = '', $encryption = '', $page = 1, $pageSize = 20, ?int $tenantId = null) {
         $offset = ($page - 1) * $pageSize;
-        return $this->model->getFlows($search, $source, $risk, $encryption, 'id', 'DESC', $pageSize, $offset);
+        return $this->model->getFlows($search, $source, $risk, $encryption, 'id', 'DESC', $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function createFlow($data, $userId) {
+    public function createFlow($data, $userId, ?int $tenantId = null) {
         $source = trim($data['source_system'] ?? '');
         $target = trim($data['target_system'] ?? '');
         if (empty($source) || empty($target)) {
             throw new \Exception("Source System and Target System are required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         try {
             $this->pdo->beginTransaction();
-            $id = $this->model->createFlow($data);
+            $id = $this->model->createFlow($data, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Mapping', 'Create Data Flow', $userId, $id, null, json_encode(['source' => $source, 'target' => $target]));
@@ -126,10 +134,11 @@ class DataMappingService {
         }
     }
 
-    public function deleteFlow($id, $userId) {
+    public function deleteFlow($id, $userId, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         try {
             $this->pdo->beginTransaction();
-            $this->model->deleteFlow($id);
+            $this->model->deleteFlow($id, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Mapping', 'Delete Data Flow', $userId, $id, null, null);
@@ -143,13 +152,14 @@ class DataMappingService {
         }
     }
 
-    public function getTopology() {
-        return $this->model->getFlowTopology();
+    public function getTopology(?int $tenantId = null) {
+        return $this->model->getFlowTopology(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportReports($format = 'csv', $reportType = 'flows', $search = '', $department = '', $risk = '') {
+    public function exportReports($format = 'csv', $reportType = 'flows', $search = '', $department = '', $risk = '', ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         if ($reportType === 'activities') {
-            $data = $this->model->getActivities($search, $department, $risk, '', 'id', 'DESC', 10000, 0)['items'] ?? [];
+            $data = $this->model->getActivities($search, $department, $risk, '', 'id', 'DESC', 10000, 0, $tid)['items'] ?? [];
             $filename = 'Data_Mapping_Activities_' . date('Y-m-d_H-i');
             $headers = ['Activity ID', 'Activity Name', 'Department', 'Data Controller', 'Processor', 'Data Categories', 'Legal Basis', 'Retention', 'Risk Level', 'Status'];
             $rows = array_map(function($r) {

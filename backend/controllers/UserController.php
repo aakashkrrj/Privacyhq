@@ -133,7 +133,7 @@ class UserController extends BaseController
     {
         $this->checkPermission('manage_users');
         try {
-            $data = $this->userService->getRolesAndPermissionsMatrix();
+            $data = $this->userService->getRolesAndPermissionsMatrix($this->getTenantId());
             ApiResponse::success('Roles and permissions matrix loaded', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -150,7 +150,7 @@ class UserController extends BaseController
                 $permissionIds = json_decode($permissionIds, true) ?: [];
             }
 
-            $this->userService->saveRolePermissionsMatrix($roleId, $permissionIds, $this->getUserId());
+            $this->userService->saveRolePermissionsMatrix($roleId, $permissionIds, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Role permissions matrix saved successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());

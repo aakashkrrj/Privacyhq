@@ -1,26 +1,71 @@
 <?php
 // governance/pages/role-management.php
 require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../backend/core/TenantContext.php';
+require_once __DIR__ . '/../backend/core/SchemaHelper.php';
 
 // Super Admin only
 require_permission('manage_users');
 
 /** @var PDO $pdo */
+$tid = \Backend\Core\TenantContext::getCurrentTenantId();
+$hasRolesTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'roles', 'tenant_id');
+$hasRolesStatus = \Backend\Core\SchemaHelper::hasColumn($pdo, 'roles', 'status');
 
-// Fetch Statistics counts
-$totalRoles = $pdo->query("SELECT COUNT(*) FROM roles")->fetchColumn();
-$activeRoles = $pdo->query("SELECT COUNT(*) FROM roles WHERE status = 'active'")->fetchColumn();
-$disabledRoles = $pdo->query("SELECT COUNT(*) FROM roles WHERE status = 'disabled'")->fetchColumn();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$roleCsrfToken = $_SESSION['csrf_token'];
 
-// Fetch roles
-$roles = $pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+// Fetch Statistics counts (scoped to system baseline + active tenant roles)
+if ($hasRolesTenant) {
+    $stmtTotal = $pdo->prepare("SELECT COUNT(*) FROM roles WHERE tenant_id IS NULL OR tenant_id = ?");
+    $stmtTotal->execute([$tid]);
+    $totalRoles = (int)$stmtTotal->fetchColumn();
+
+    if ($hasRolesStatus) {
+        $stmtActive = $pdo->prepare("SELECT COUNT(*) FROM roles WHERE (tenant_id IS NULL OR tenant_id = ?) AND status = 'active'");
+        $stmtActive->execute([$tid]);
+        $activeRoles = (int)$stmtActive->fetchColumn();
+
+        $stmtDisabled = $pdo->prepare("SELECT COUNT(*) FROM roles WHERE (tenant_id IS NULL OR tenant_id = ?) AND status = 'disabled'");
+        $stmtDisabled->execute([$tid]);
+        $disabledRoles = (int)$stmtDisabled->fetchColumn();
+    } else {
+        $activeRoles = $totalRoles;
+        $disabledRoles = 0;
+    }
+
+    $stmtRoles = $pdo->prepare("SELECT * FROM roles WHERE tenant_id IS NULL OR tenant_id = ? ORDER BY id ASC");
+    $stmtRoles->execute([$tid]);
+    $roles = $stmtRoles->fetchAll(PDO::FETCH_ASSOC);
+} else {
+    $totalRoles = (int)$pdo->query("SELECT COUNT(*) FROM roles")->fetchColumn();
+    if ($hasRolesStatus) {
+        $activeRoles = (int)$pdo->query("SELECT COUNT(*) FROM roles WHERE status = 'active'")->fetchColumn();
+        $disabledRoles = (int)$pdo->query("SELECT COUNT(*) FROM roles WHERE status = 'disabled'")->fetchColumn();
+    } else {
+        $activeRoles = $totalRoles;
+        $disabledRoles = 0;
+    }
+    $roles = $pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+}
 
 // Fetch permissions
 $permissions = $pdo->query("SELECT * FROM permissions ORDER BY module ASC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
 
-// Fetch role permissions mapping
+// Fetch role permissions mapping (scoped to accessible roles)
 $rolePermsMapping = [];
-$mapRows = $pdo->query("SELECT role_id, permission_id FROM role_permissions")->fetchAll(PDO::FETCH_ASSOC);
+if ($hasRolesTenant) {
+    $stmtMap = $pdo->prepare("SELECT rp.role_id, rp.permission_id FROM role_permissions rp INNER JOIN roles r ON rp.role_id = r.id WHERE r.tenant_id IS NULL OR r.tenant_id = ?");
+    $stmtMap->execute([$tid]);
+    $mapRows = $stmtMap->fetchAll(PDO::FETCH_ASSOC);
+} else {
+    $mapRows = $pdo->query("SELECT role_id, permission_id FROM role_permissions")->fetchAll(PDO::FETCH_ASSOC);
+}
 foreach ($mapRows as $row) {
     $rolePermsMapping[$row['role_id']][$row['permission_id']] = true;
 }
@@ -69,7 +114,7 @@ foreach ($mapRows as $row) {
                 <p class="text-display font-bold text-red-600 mt-base"><?= $disabledRoles ?></p>
             </div>
             <div class="w-12 h-12 rounded-full bg-red-50 flex items-center justify-center">
-                <span class="material-symbols-outlined text-red-600">block_external</span>
+                <span class="material-symbols-outlined text-red-600">block</span>
             </div>
         </div>
     </div>
@@ -104,9 +149,9 @@ foreach ($mapRows as $row) {
                                     <?= htmlspecialchars($r['description'] ?: 'No description provided') ?>
                                 </td>
                                 <td class="p-md">
-                                    <?php $isActive = $r['status'] === 'active'; ?>
+                                    <?php $rStatus = $r['status'] ?? 'active'; $isActive = ($rStatus === 'active'); ?>
                                     <span class="status-badge inline-flex px-2.5 py-1 text-caption font-semibold rounded-full border <?= $isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200' ?>">
-                                        <?= htmlspecialchars(ucfirst($r['status'])) ?>
+                                        <?= htmlspecialchars(ucfirst($rStatus)) ?>
                                     </span>
                                 </td>
                                 <td class="p-md text-right space-x-base">
@@ -138,9 +183,10 @@ foreach ($mapRows as $row) {
                         <tr class="bg-surface-container-low text-on-surface-variant font-semibold text-label-md uppercase border-b border-outline-variant">
                             <th class="p-md">Module / Permission</th>
                             <?php foreach ($roles as $role): ?>
-                                <th class="p-md text-center <?= ($role['status'] === 'disabled') ? 'opacity-40' : '' ?>">
+                                <?php $mStatus = $role['status'] ?? 'active'; ?>
+                                <th class="p-md text-center <?= ($mStatus === 'disabled') ? 'opacity-40' : '' ?>">
                                     <?= htmlspecialchars($role['role_name']) ?>
-                                    <?php if ($role['status'] === 'disabled'): ?>
+                                    <?php if ($mStatus === 'disabled'): ?>
                                         <div class="text-[10px] text-red-500 font-bold">(Disabled)</div>
                                     <?php endif; ?>
                                 </th>
@@ -155,13 +201,17 @@ foreach ($mapRows as $row) {
                                     <div class="text-caption text-on-surface-variant"><?= htmlspecialchars($perm['description']) ?> (<?= htmlspecialchars($perm['module']) ?>)</div>
                                 </td>
                                 <?php foreach ($roles as $role): ?>
+                                    <?php
+                                        $cellStatus = $role['status'] ?? 'active';
+                                        $isSystemProtected = ($role['id'] == 1) || ((($role['id'] <= 5) || ($hasRolesTenant && $role['tenant_id'] === null)) && !\Backend\Core\TenantContext::isSingleTenantMode());
+                                    ?>
                                     <td class="p-md text-center">
                                         <input type="checkbox" 
                                                class="permission-toggle w-4 h-4 rounded border-outline-variant text-primary focus:ring-primary"
                                                data-role-id="<?= $role['id'] ?>"
                                                data-permission-id="<?= $perm['id'] ?>"
                                                <?= ($role['id'] == 1) ? 'disabled checked' : '' ?>
-                                               <?= ($role['status'] === 'disabled') ? 'disabled' : '' ?>
+                                               <?= ($cellStatus === 'disabled' || ($isSystemProtected && $role['id'] != 1)) ? 'disabled' : '' ?>
                                                <?= isset($rolePermsMapping[$role['id']][$perm['id']]) ? 'checked' : '' ?>
                                                onclick="togglePermission(this, <?= $role['id'] ?>, <?= $perm['id'] ?>)">
                                     </td>
@@ -183,6 +233,7 @@ foreach ($mapRows as $row) {
             <button onclick="closeCreateRoleModal()" class="text-on-surface-variant hover:text-on-surface text-xl font-bold">&times;</button>
         </div>
         <form id="createRoleForm" class="p-md space-y-md">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($roleCsrfToken) ?>">
             <div>
                 <label class="block text-xs font-semibold text-on-surface-variant uppercase mb-1" for="role_name">Role Name</label>
                 <input type="text" name="role_name" id="role_name" required class="w-full border border-outline-variant rounded-lg p-2.5 text-body-md focus:border-primary focus:outline-none" placeholder="e.g. Lead Auditor">
@@ -207,6 +258,7 @@ foreach ($mapRows as $row) {
             <button onclick="closeCloneRoleModal()" class="text-on-surface-variant hover:text-on-surface text-xl font-bold">&times;</button>
         </div>
         <form id="cloneRoleForm" class="p-md space-y-md">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($roleCsrfToken) ?>">
             <div>
                 <label class="block text-xs font-semibold text-on-surface-variant uppercase mb-1" for="source_role">Source Baseline Role</label>
                 <select name="source_role_id" id="source_role" required class="w-full border border-outline-variant rounded-lg p-2.5 text-body-md focus:border-primary focus:outline-none bg-surface">
@@ -239,6 +291,7 @@ foreach ($mapRows as $row) {
             <button onclick="closeEditRoleModal()" class="text-on-surface-variant hover:text-on-surface text-xl font-bold">&times;</button>
         </div>
         <form id="editRoleForm" class="p-md space-y-md">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($roleCsrfToken) ?>">
             <input type="hidden" name="role_id" id="edit_role_id">
             <div>
                 <label class="block text-xs font-semibold text-on-surface-variant uppercase mb-1" for="edit_role_name">Role Name</label>
@@ -256,4 +309,7 @@ foreach ($mapRows as $row) {
     </div>
 </div>
 
+<script>
+window.ROLE_CSRF_TOKEN = <?= json_encode($roleCsrfToken) ?>;
+</script>
 <script src="assets/js/role-management.js"></script>

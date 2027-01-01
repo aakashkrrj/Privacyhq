@@ -31,7 +31,7 @@ $data = $consentService->getExportList($search, $statusFilter, $categoryFilter, 
 // Audit logging for export event
 if (function_exists('log_audit_event')) {
     $userId = $_SESSION['user_id'] ?? null;
-    log_audit_event($pdo, 'Consent Management', 'Export Excel', $userId, null, null, "Exported " . count($data) . " consent records to Excel");
+    log_audit_event($pdo, 'Consent Management', 'Export Excel', $userId, null, null, json_encode(['count' => count($data)]));
 }
 
 $filename = 'consent_export_' . date('Ymd_His') . '.xls';

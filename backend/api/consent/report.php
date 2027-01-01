@@ -1,27 +1,30 @@
 <?php
-require_once __DIR__ . '/../../../backend/config/db.php';
+require_once __DIR__ . '/../../../backend/core/ApiBootstrap.php';
 require_once __DIR__ . '/../../../backend/models/Consent.php';
+require_once __DIR__ . '/../../../backend/models/DataSubject.php';
 
-// Initialize Model
+if (function_exists('require_permission')) {
+    require_permission('view_dashboard');
+}
+
+// Initialize Model (tenant-scoped)
+$tenantId = \Backend\Core\TenantContext::getCurrentTenantId();
 $consentModel = new \Backend\Models\Consent($pdo);
-$metrics = $consentModel->getDashboardMetrics();
+$metrics = $consentModel->getDashboardMetrics($tenantId);
 
-// Fetch latest 20 consent records for the report detail
-$query = "SELECT c.id, ds.identifier_hash AS user_identifier, p.purpose_name AS category, c.status AS db_status, c.created_at AS captured_at 
-          FROM consents c 
-          JOIN data_subjects ds ON c.data_subject_id = ds.id 
-          JOIN consent_purposes p ON c.consent_purpose_id = p.id 
-          ORDER BY c.created_at DESC 
-          LIMIT 20";
-$stmt = $pdo->query($query);
-$logs = $stmt->fetchAll(PDO::FETCH_ASSOC);
+// Fetch latest 20 consent records for the report detail (using tenant-scoped model with decryption)
+$logsResult = $consentModel->getList('', '', '', '', 20, 0, $tenantId);
+$logs = $logsResult['items'] ?? [];
 
-// Fetch Category breakdown counts
-$catQuery = "SELECT p.purpose_name AS category, COUNT(*) as count 
-             FROM consents c 
-             JOIN consent_purposes p ON c.consent_purpose_id = p.id 
+// Fetch Category breakdown counts (tenant-scoped)
+$hasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'consents', 'tenant_id');
+$catQuery = "SELECT p.purpose_name AS category, COUNT(*) as count
+             FROM consents c
+             JOIN consent_purposes p ON c.consent_purpose_id = p.id"
+             . ($hasTenant ? " WHERE c.tenant_id = ?" : "") . "
              GROUP BY p.purpose_name";
-$catStmt = $pdo->query($catQuery);
+$catStmt = $pdo->prepare($catQuery);
+$catStmt->execute($hasTenant ? [$tenantId] : []);
 $categories = $catStmt->fetchAll(PDO::FETCH_ASSOC);
 ?>
 <!DOCTYPE html>
@@ -102,26 +105,32 @@ $categories = $catStmt->fetchAll(PDO::FETCH_ASSOC);
                     </tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($logs as $log): 
+                    <?php foreach ($logs as $log):
+                        $rawStatus = $log['status'] ?? ($log['db_status'] ?? 'opt_in');
                         $statusLabel = 'Granted';
                         $statusClass = 'bg-green-100 text-green-700';
-                        if ($log['db_status'] === 'withdrawn') {
+                        if ($rawStatus === 'withdrawn') {
                             $statusLabel = 'Revoked';
                             $statusClass = 'bg-red-100 text-red-700';
-                        } elseif ($log['db_status'] === 'opt_out') {
+                        } elseif ($rawStatus === 'opt_out') {
                             $statusLabel = 'Pending';
                             $statusClass = 'bg-yellow-100 text-yellow-700';
+                        } elseif ($rawStatus === 'expired') {
+                            $statusLabel = 'Expired';
+                            $statusClass = 'bg-gray-100 text-gray-700';
                         }
+                        $userIdent = $log['subject_email'] ?? ($log['user_identifier'] ?? '');
+                        $capturedAt = $log['created_at'] ?? ($log['captured_at'] ?? '');
                     ?>
                         <tr class="border-b hover:bg-gray-50/50">
-                            <td class="p-4 font-medium text-gray-900"><?php echo htmlspecialchars($log['user_identifier']); ?></td>
+                            <td class="p-4 font-medium text-gray-900"><?php echo htmlspecialchars($userIdent); ?></td>
                             <td class="p-4"><?php echo htmlspecialchars($log['category']); ?></td>
                             <td class="p-4">
                                 <span class="px-2 py-1 text-xs rounded-full font-medium <?php echo $statusClass; ?>">
                                     <?php echo $statusLabel; ?>
                                 </span>
                             </td>
-                            <td class="p-4 text-xs text-gray-500"><?php echo htmlspecialchars($log['captured_at']); ?></td>
+                            <td class="p-4 text-xs text-gray-500"><?php echo htmlspecialchars($capturedAt); ?></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>

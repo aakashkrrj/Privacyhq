@@ -26,7 +26,7 @@ class DsrController extends BaseController {
 
             $file = $_FILES['attachment'] ?? null;
 
-            $requestId = $this->dsrService->createRequest($name, $email, $phone, $department, $subjectType, $requestType, $priority, $dueDate, $description, $file, $this->getUserId());
+            $requestId = $this->dsrService->createRequest($name, $email, $phone, $department, $subjectType, $requestType, $priority, $dueDate, $description, $file, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('DSR Request logged successfully', ['id' => $requestId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -50,7 +50,7 @@ class DsrController extends BaseController {
             $status = trim($_POST['status'] ?? '');
             $assignedTo = !empty($_POST['assigned_to']) ? (int)$_POST['assigned_to'] : null;
 
-            $this->dsrService->updateRequest($id, $name, $email, $phone, $department, $subjectType, $requestType, $priority, $dueDate, $description, $status, $assignedTo, $this->getUserId());
+            $this->dsrService->updateRequest($id, $name, $email, $phone, $department, $subjectType, $requestType, $priority, $dueDate, $description, $status, $assignedTo, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('DSR Request updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -67,7 +67,7 @@ class DsrController extends BaseController {
                 throw new \Exception("Request ID and Status are required.");
             }
 
-            $this->dsrService->changeStatus($id, $newStatus, $comments, $this->getUserId());
+            $this->dsrService->changeStatus($id, $newStatus, $comments, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Request status updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -79,7 +79,7 @@ class DsrController extends BaseController {
             $id = (int)($_POST['request_id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Request ID");
 
-            $this->dsrService->deleteRequest($id, $this->getUserId());
+            $this->dsrService->deleteRequest($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Request deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -101,7 +101,7 @@ class DsrController extends BaseController {
             $page = (int)($_GET['p'] ?? 1) ?: 1;
             $pageSize = (int)($_GET['limit'] ?? 10) ?: 10;
 
-            $data = $this->dsrService->getList($search, $statusFilter, $priorityFilter, $typeFilter, $assignedFilter, $deptFilter, $fromDate, $toDate, $sortBy, $sortOrder, $page, $pageSize);
+            $data = $this->dsrService->getList($search, $statusFilter, $priorityFilter, $typeFilter, $assignedFilter, $deptFilter, $fromDate, $toDate, $sortBy, $sortOrder, $page, $pageSize, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -110,7 +110,7 @@ class DsrController extends BaseController {
 
     public function dashboard() {
         try {
-            $data = $this->dsrService->getDashboardMetrics();
+            $data = $this->dsrService->getDashboardMetrics($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -122,7 +122,7 @@ class DsrController extends BaseController {
             $id = (int)($_GET['id'] ?? 0);
             if (!$id) throw new \Exception("Invalid Request ID");
             
-            $data = $this->dsrService->getDetails($id);
+            $data = $this->dsrService->getDetails($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -136,7 +136,7 @@ class DsrController extends BaseController {
             if (!$id || empty($status)) {
                 throw new \Exception("Invalid parameters");
             }
-            $this->dsrService->verifyRequest($id, $status, $this->getUserId());
+            $this->dsrService->verifyRequest($id, $status, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Verification status updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -150,7 +150,7 @@ class DsrController extends BaseController {
             if (!$id) {
                 throw new \Exception("Invalid parameters");
             }
-            $this->dsrService->assignRequest($id, $assigneeId, $this->getUserId());
+            $this->dsrService->assignRequest($id, $assigneeId, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Assignment updated successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -159,7 +159,7 @@ class DsrController extends BaseController {
 
     public function pending() {
         try {
-            $data = $this->dsrService->getPendingAction();
+            $data = $this->dsrService->getPendingAction($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -172,7 +172,7 @@ class DsrController extends BaseController {
             $noteText = trim($_POST['note_text'] ?? '');
             $isPublic = isset($_POST['is_public']) && $_POST['is_public'] == '1' ? 1 : 0;
 
-            $this->dsrService->addNote($requestId, $noteText, $isPublic, $this->getUserId());
+            $this->dsrService->addNote($requestId, $noteText, $isPublic, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Note added successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -186,7 +186,7 @@ class DsrController extends BaseController {
             if (!$requestId || !$file) {
                 throw new \Exception("Please select a file to upload.");
             }
-            $this->dsrService->handleAttachmentUpload($requestId, $file, $this->getUserId());
+            $this->dsrService->handleAttachmentUpload($requestId, $file, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Attachment uploaded successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -197,7 +197,7 @@ class DsrController extends BaseController {
         try {
             $attachmentId = (int)($_POST['attachment_id'] ?? 0);
             if (!$attachmentId) throw new \Exception("Invalid Attachment ID");
-            $this->dsrService->deleteAttachment($attachmentId, $this->getUserId());
+            $this->dsrService->deleteAttachment($attachmentId, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Attachment deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -216,7 +216,7 @@ class DsrController extends BaseController {
             $fromDate = trim($_GET['from_date'] ?? '');
             $toDate = trim($_GET['to_date'] ?? '');
 
-            $res = $this->dsrService->getList($search, $statusFilter, $priorityFilter, $typeFilter, $assignedFilter, $deptFilter, $fromDate, $toDate, 'id', 'DESC', 1, 10000);
+            $res = $this->dsrService->getList($search, $statusFilter, $priorityFilter, $typeFilter, $assignedFilter, $deptFilter, $fromDate, $toDate, 'id', 'DESC', 1, 10000, $this->getTenantId());
             $items = $res['items'] ?? [];
 
             if ($format === 'csv' || $format === 'excel') {

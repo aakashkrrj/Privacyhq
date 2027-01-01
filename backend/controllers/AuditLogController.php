@@ -101,9 +101,9 @@ class AuditLogController extends BaseController
         $this->checkPermission('view_audit_logs');
         try {
             $data = [
-                'retention_days' => filter_input(INPUT_POST, 'retention_days', FILTER_VALIDATE_INT) ?: 90,
+                'retention_days' => filter_input(INPUT_POST, 'retention_days', FILTER_VALIDATE_INT) ?: \Backend\Core\AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS,
                 'auto_purge_enabled' => !empty($_POST['auto_purge_enabled']),
-                'archive_before_purge' => !empty($_POST['archive_before_purge'])
+                'archive_before_purge' => array_key_exists('archive_before_purge', $_POST) ? !empty($_POST['archive_before_purge']) : true
             ];
 
             $this->auditService->saveRetentionSettings($data, $this->getUserId());
@@ -121,6 +121,38 @@ class AuditLogController extends BaseController
             $res = $this->auditService->purgeOldLogs($days, $this->getUserId());
             ApiResponse::success("Audit log retention purge executed! Purged {$res['purged_count']} expired log records older than {$res['retention_days']} days.", $res);
         } catch (\Exception $e) {
+            ApiResponse::error($e->getMessage());
+        }
+    }
+
+    public function verifyIntegrity()
+    {
+        $this->checkPermission('view_audit_logs');
+        try {
+            $res = $this->auditService->verifyIntegrity($this->getTenantId());
+            ApiResponse::success('Audit hash-chain verification completed', $res);
+        } catch (\Throwable $e) {
+            ApiResponse::error($e->getMessage());
+        }
+    }
+
+    public function exportWormArchive()
+    {
+        $this->checkPermission('view_audit_logs');
+        try {
+            $since = trim($_GET['since'] ?? '') ?: null;
+            $bundle = $this->auditService->exportWormArchive($this->getTenantId(), $since);
+            if (function_exists('log_audit_event')) {
+                log_audit_event($GLOBALS['pdo'] ?? null, 'Audit Logs', 'Export WORM Archive', $this->getUserId(), null, null, json_encode($bundle['manifest']));
+            }
+            header('Content-Type: application/json; charset=utf-8');
+            header('Content-Disposition: attachment; filename="PrivacyHQ_WORM_Audit_Bundle_' . date('Ymd_His') . '.json"');
+            echo json_encode([
+                'manifest' => $bundle['manifest'],
+                'records_jsonl' => $bundle['jsonl'],
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            exit;
+        } catch (\Throwable $e) {
             ApiResponse::error($e->getMessage());
         }
     }

@@ -3,6 +3,12 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class PrivacyAssessment
 {
     private $pdo;
@@ -12,43 +18,115 @@ class PrivacyAssessment
         $this->pdo = $pdo;
     }
 
+    private function tenantClause(string $table, string $alias = '', ?int $tenantId = null): array
+    {
+        if (!SchemaHelper::hasColumn($this->pdo, $table, 'tenant_id')) {
+            return ['', []];
+        }
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        return [" AND {$prefix}tenant_id = ?", [TenantContext::getCurrentTenantId($tenantId)]];
+    }
+
+    private function assertAssessmentBelongsToTenant($assessmentId, ?int $tenantId = null): array
+    {
+        $assessment = $this->getById($assessmentId, $tenantId);
+        if (!$assessment) {
+            throw new \Exception("Assessment not found for the active tenant.");
+        }
+        return $assessment;
+    }
+
     /**
      * Create a new assessment
      */
-    public function create($processingActivityId, $templateId, $title, $assignedTo, $reviewerId, $priority, $dueDate, $creatorId)
+    public function create($processingActivityId, $templateId, $title, $assignedTo, $reviewerId, $priority, $dueDate, $creatorId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'privacy_assessments', 'tenant_id');
+
+        if (SchemaHelper::hasColumn($this->pdo, 'processing_activities', 'tenant_id')) {
+            $chkPa = $this->pdo->prepare("SELECT id FROM processing_activities WHERE id = ? AND deleted_at IS NULL AND tenant_id = ? LIMIT 1");
+            $chkPa->execute([(int)$processingActivityId, $tid]);
+            if (!$chkPa->fetchColumn()) {
+                throw new \Exception("Processing activity not found for the active tenant.");
+            }
+        }
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_templates', 'tenant_id')) {
+            $chkTpl = $this->pdo->prepare("SELECT id FROM assessment_templates WHERE id = ? AND deleted_at IS NULL AND tenant_id = ? LIMIT 1");
+            $chkTpl->execute([(int)$templateId, $tid]);
+            if (!$chkTpl->fetchColumn()) {
+                throw new \Exception("Assessment template not found for the active tenant.");
+            }
+        }
+        if (SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id')) {
+            foreach (['assigned_to' => $assignedTo, 'reviewer_id' => $reviewerId] as $lbl => $uid) {
+                if (!empty($uid)) {
+                    $chkU = $this->pdo->prepare("SELECT id FROM users WHERE id = ? AND deleted_at IS NULL AND tenant_id = ? LIMIT 1");
+                    $chkU->execute([(int)$uid, $tid]);
+                    if (!$chkU->fetchColumn()) {
+                        throw new \Exception("Selected {$lbl} user does not belong to the active tenant.");
+                    }
+                }
+            }
+        }
+
         // Get or Create status 'Draft' (id = 1 usually)
         $statusId = 1; // Draft status ID
 
-        $stmt = $this->pdo->prepare("
-            INSERT INTO privacy_assessments 
-                (processing_activity_id, template_id, status_id, title, assigned_to, reviewer_id, priority, due_date, created_by, updated_by)
-            VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ");
-        $stmt->execute([
-            $processingActivityId,
-            $templateId,
-            $statusId,
-            $title,
-            $assignedTo,
-            $reviewerId,
-            $priority,
-            $dueDate,
-            $creatorId,
-            $creatorId
-        ]);
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO privacy_assessments 
+                    (tenant_id, processing_activity_id, template_id, status_id, title, assigned_to, reviewer_id, priority, due_date, created_by, updated_by)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->execute([
+                $tid,
+                $processingActivityId,
+                $templateId,
+                $statusId,
+                $title,
+                $assignedTo,
+                $reviewerId,
+                $priority,
+                $dueDate,
+                $creatorId,
+                $creatorId
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO privacy_assessments 
+                    (processing_activity_id, template_id, status_id, title, assigned_to, reviewer_id, priority, due_date, created_by, updated_by)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->execute([
+                $processingActivityId,
+                $templateId,
+                $statusId,
+                $title,
+                $assignedTo,
+                $reviewerId,
+                $priority,
+                $dueDate,
+                $creatorId,
+                $creatorId
+            ]);
+        }
 
         $id = $this->pdo->lastInsertId();
-        $this->addStatusHistory($id, null, $statusId, $creatorId, 'Initial DPIA assessment creation');
+        $this->addStatusHistory($id, null, $statusId, $creatorId, 'Initial DPIA assessment creation', $tid);
         return $id;
     }
 
     /**
      * Get list of all assessments
      */
-    public function getList($assignedTo = null)
+    public function getList($assignedTo = null, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', 'pa', $tid);
+
         $sql = "
             SELECT 
                 pa.*, 
@@ -65,10 +143,10 @@ class PrivacyAssessment
             LEFT JOIN assessment_statuses ast ON pa.status_id = ast.id
             LEFT JOIN users u_assign ON pa.assigned_to = u_assign.id
             LEFT JOIN users u_rev ON pa.reviewer_id = u_rev.id
-            WHERE pa.deleted_at IS NULL
+            WHERE pa.deleted_at IS NULL{$tClause}
         ";
 
-        $params = [];
+        $params = $tParams;
         if ($assignedTo !== null) {
             $sql .= " AND pa.assigned_to = ?";
             $params[] = $assignedTo;
@@ -84,8 +162,11 @@ class PrivacyAssessment
     /**
      * Get detail of a specific assessment
      */
-    public function getById($id)
+    public function getById($id, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', 'pa', $tid);
+
         $stmt = $this->pdo->prepare("
             SELECT 
                 pa.*,
@@ -102,18 +183,21 @@ class PrivacyAssessment
             LEFT JOIN assessment_statuses ast ON pa.status_id = ast.id
             LEFT JOIN users u_assign ON pa.assigned_to = u_assign.id
             LEFT JOIN users u_rev ON pa.reviewer_id = u_rev.id
-            WHERE pa.id = ? AND pa.deleted_at IS NULL
+            WHERE pa.id = ? AND pa.deleted_at IS NULL{$tClause}
             LIMIT 1
         ");
-        $stmt->execute([$id]);
+        $stmt->execute(array_merge([(int)$id], $tParams));
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Get sections and questions for a template
      */
-    public function getQuestionsByTemplate($templateId)
+    public function getQuestionsByTemplate($templateId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_sections', 's', $tid);
+
         $stmt = $this->pdo->prepare("
             SELECT 
                 s.id AS section_id,
@@ -132,54 +216,88 @@ class PrivacyAssessment
                 q.risk_category_id
             FROM assessment_sections s
             JOIN assessment_questions q ON q.section_id = s.id
-            WHERE s.template_id = ? AND s.deleted_at IS NULL AND q.deleted_at IS NULL
+            WHERE s.template_id = ? AND s.deleted_at IS NULL AND q.deleted_at IS NULL{$tClause}
             ORDER BY s.display_order ASC, q.display_order ASC
         ");
-        $stmt->execute([$templateId]);
+        $stmt->execute(array_merge([(int)$templateId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Update full assessment details
      */
-    public function update($id, $title, $assignedTo, $reviewerId, $priority, $dueDate)
+    public function update($id, $title, $assignedTo, $reviewerId, $priority, $dueDate, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', '', $tid);
+        if (SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id')) {
+            foreach (['assigned_to' => $assignedTo, 'reviewer_id' => $reviewerId] as $lbl => $uid) {
+                if (!empty($uid)) {
+                    $chkU = $this->pdo->prepare("SELECT id FROM users WHERE id = ? AND deleted_at IS NULL AND tenant_id = ? LIMIT 1");
+                    $chkU->execute([(int)$uid, $tid]);
+                    if (!$chkU->fetchColumn()) {
+                        throw new \Exception("Selected {$lbl} user does not belong to the active tenant.");
+                    }
+                }
+            }
+        }
         $stmt = $this->pdo->prepare("
             UPDATE privacy_assessments 
             SET title = ?, assigned_to = ?, reviewer_id = ?, priority = ?, due_date = ?, updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
-        return $stmt->execute([$title, $assignedTo, $reviewerId, $priority, $dueDate, $id]);
+        return $stmt->execute(array_merge([$title, $assignedTo, $reviewerId, $priority, $dueDate, (int)$id], $tParams));
     }
 
     /**
      * Soft delete assessment
      */
-    public function delete($id)
+    public function delete($id, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("UPDATE privacy_assessments SET deleted_at = NOW() WHERE id = ?");
-        return $stmt->execute([$id]);
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', '', $tenantId);
+        $stmt = $this->pdo->prepare("UPDATE privacy_assessments SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL{$tClause}");
+        return $stmt->execute(array_merge([(int)$id], $tParams));
     }
 
     /**
      * Get responses for an assessment
      */
-    public function getResponses($assessmentId)
+    public function getResponses($assessmentId, ?int $tenantId = null)
     {
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_responses', '', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT question_id, response_text 
             FROM assessment_responses 
-            WHERE assessment_id = ?
+            WHERE assessment_id = ?{$tClause}
         ");
-        $stmt->execute([$assessmentId]);
+        $stmt->execute(array_merge([(int)$assessmentId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_KEY_PAIR);
     }
 
     /**
      * Save/autosave a single response
      */
-    public function saveResponse($assessmentId, $questionId, $responseText, $responseJson, $userId)
+    public function saveResponse($assessmentId, $questionId, $responseText, $responseJson, $userId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tid);
+
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_responses', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_responses 
+                    (tenant_id, assessment_id, question_id, response_text, response_json, answered_by, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, NOW())
+                ON DUPLICATE KEY UPDATE 
+                    response_text = VALUES(response_text),
+                    response_json = VALUES(response_json),
+                    answered_by = VALUES(answered_by),
+                    updated_at = NOW()
+            ");
+            return $stmt->execute([$tid, $assessmentId, $questionId, $responseText, $responseJson, $userId]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO assessment_responses 
                 (assessment_id, question_id, response_text, response_json, answered_by, updated_at)
@@ -197,12 +315,11 @@ class PrivacyAssessment
     /**
      * Update status
      */
-    public function updateStatus($assessmentId, $statusName, $changedBy = null, $reason = null)
+    public function updateStatus($assessmentId, $statusName, $changedBy = null, $reason = null, ?int $tenantId = null)
     {
-        // Get previous status ID
-        $prevStmt = $this->pdo->prepare("SELECT status_id FROM privacy_assessments WHERE id = ?");
-        $prevStmt->execute([$assessmentId]);
-        $prevStatusId = $prevStmt->fetchColumn();
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->assertAssessmentBelongsToTenant($assessmentId, $tid);
+        $prevStatusId = $existing['status_id'];
 
         // Get status ID
         $stmtStatus = $this->pdo->prepare("SELECT id FROM assessment_statuses WHERE status_name = ? LIMIT 1");
@@ -214,19 +331,20 @@ class PrivacyAssessment
         }
 
         $completedAtClause = ($statusName === 'Approved') ? ", completed_at = NOW()" : "";
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', '', $tid);
 
         $stmt = $this->pdo->prepare("
             UPDATE privacy_assessments 
             SET status_id = ?, updated_at = NOW() {$completedAtClause}
-            WHERE id = ?
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
-        $res = $stmt->execute([$statusId, $assessmentId]);
+        $res = $stmt->execute(array_merge([$statusId, (int)$assessmentId], $tParams));
 
         if ($res) {
             if (!$changedBy && session_status() !== PHP_SESSION_NONE) {
                 $changedBy = $_SESSION['user_id'] ?? 1;
             }
-            $this->addStatusHistory($assessmentId, $prevStatusId, $statusId, $changedBy ?: 1, $reason);
+            $this->addStatusHistory($assessmentId, $prevStatusId, $statusId, $changedBy ?: 1, $reason, $tid);
         }
 
         return $res;
@@ -235,8 +353,19 @@ class PrivacyAssessment
     /**
      * Add notes / reviewer comments
      */
-    public function addNote($assessmentId, $noteText, $userId)
+    public function addNote($assessmentId, $noteText, $userId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tid);
+
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_notes', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_notes (tenant_id, assessment_id, note_text, created_by)
+                VALUES (?, ?, ?, ?)
+            ");
+            return $stmt->execute([$tid, $assessmentId, $noteText, $userId]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO assessment_notes (assessment_id, note_text, created_by)
             VALUES (?, ?, ?)
@@ -247,24 +376,37 @@ class PrivacyAssessment
     /**
      * Get notes / reviewer comments
      */
-    public function getNotes($assessmentId)
+    public function getNotes($assessmentId, ?int $tenantId = null)
     {
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_notes', 'n', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT n.*, u.email, u.first_name, u.last_name 
             FROM assessment_notes n
             LEFT JOIN users u ON n.created_by = u.id
-            WHERE n.assessment_id = ?
+            WHERE n.assessment_id = ?{$tClause}
             ORDER BY n.id DESC
         ");
-        $stmt->execute([$assessmentId]);
+        $stmt->execute(array_merge([(int)$assessmentId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Add document upload (evidence)
      */
-    public function addDocument($assessmentId, $filePath, $userId)
+    public function addDocument($assessmentId, $filePath, $userId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tid);
+
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_documents', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_documents (tenant_id, assessment_id, document_type, file_path, uploaded_by)
+                VALUES (?, ?, 'evidence', ?, ?)
+            ");
+            return $stmt->execute([$tid, $assessmentId, $filePath, $userId]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO assessment_documents (assessment_id, document_type, file_path, uploaded_by)
             VALUES (?, 'evidence', ?, ?)
@@ -275,22 +417,35 @@ class PrivacyAssessment
     /**
      * Get uploaded documents
      */
-    public function getDocuments($assessmentId)
+    public function getDocuments($assessmentId, ?int $tenantId = null)
     {
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_documents', '', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT * FROM assessment_documents 
-            WHERE assessment_id = ?
+            WHERE assessment_id = ?{$tClause}
             ORDER BY id DESC
         ");
-        $stmt->execute([$assessmentId]);
+        $stmt->execute(array_merge([(int)$assessmentId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Add risk finding
      */
-    public function addRiskFinding($assessmentId, $categoryId, $description, $inherentRiskId)
+    public function addRiskFinding($assessmentId, $categoryId, $description, $inherentRiskId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tid);
+
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_risks', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_risks (tenant_id, assessment_id, risk_category_id, description, inherent_risk_matrix_id, status)
+                VALUES (?, ?, ?, ?, ?, 'open')
+            ");
+            return $stmt->execute([$tid, $assessmentId, $categoryId, $description, $inherentRiskId]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO assessment_risks (assessment_id, risk_category_id, description, inherent_risk_matrix_id, status)
             VALUES (?, ?, ?, ?, 'open')
@@ -301,45 +456,54 @@ class PrivacyAssessment
     /**
      * Clear risk findings for a recalculation
      */
-    public function clearRiskFindings($assessmentId)
+    public function clearRiskFindings($assessmentId, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("DELETE FROM assessment_risks WHERE assessment_id = ?");
-        return $stmt->execute([$assessmentId]);
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_risks', '', $tenantId);
+        $stmt = $this->pdo->prepare("DELETE FROM assessment_risks WHERE assessment_id = ?{$tClause}");
+        return $stmt->execute(array_merge([(int)$assessmentId], $tParams));
     }
 
     /**
      * Get risk findings
      */
-    public function getRiskFindings($assessmentId)
+    public function getRiskFindings($assessmentId, ?int $tenantId = null)
     {
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_risks', 'r', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT r.*, c.category_name 
             FROM assessment_risks r
             LEFT JOIN risk_categories c ON r.risk_category_id = c.id
-            WHERE r.assessment_id = ?
+            WHERE r.assessment_id = ?{$tClause}
         ");
-        $stmt->execute([$assessmentId]);
+        $stmt->execute(array_merge([(int)$assessmentId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Reassign metadata
      */
-    public function updateMetadata($assessmentId, $assignedTo, $reviewerId, $dueDate, $priority)
+    public function updateMetadata($assessmentId, $assignedTo, $reviewerId, $dueDate, $priority, ?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', '', $tenantId);
         $stmt = $this->pdo->prepare("
             UPDATE privacy_assessments 
             SET assigned_to = ?, reviewer_id = ?, due_date = ?, priority = ?, updated_at = NOW()
-            WHERE id = ?
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
-        return $stmt->execute([$assignedTo, $reviewerId, $dueDate, $priority, $assessmentId]);
+        return $stmt->execute(array_merge([$assignedTo, $reviewerId, $dueDate, $priority, (int)$assessmentId], $tParams));
     }
 
     /**
      * Get Dashboard Telemetry Metrics
      */
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$paAliasClause, $paAliasParams] = $this->tenantClause('privacy_assessments', 'pa', $tid);
+        [$paPlainClause, $paPlainParams] = $this->tenantClause('privacy_assessments', '', $tid);
+
         $sql = "
             SELECT 
                 COUNT(*) AS total,
@@ -350,9 +514,11 @@ class PrivacyAssessment
                 SUM(IF(pa.due_date < CURRENT_DATE AND ast.status_name != 'Approved', 1, 0)) AS overdue_count
             FROM privacy_assessments pa
             LEFT JOIN assessment_statuses ast ON pa.status_id = ast.id
-            WHERE pa.deleted_at IS NULL
+            WHERE pa.deleted_at IS NULL{$paAliasClause}
         ";
-        $counts = $this->pdo->query($sql)->fetch(\PDO::FETCH_ASSOC);
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($paAliasParams);
+        $counts = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         // Risk distribution
         $riskSql = "
@@ -360,10 +526,12 @@ class PrivacyAssessment
                 COALESCE(calculated_risk_level, 'Low') AS risk_level,
                 COUNT(*) AS cnt
             FROM privacy_assessments
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$paPlainClause}
             GROUP BY calculated_risk_level
         ";
-        $riskRows = $this->pdo->query($riskSql)->fetchAll(\PDO::FETCH_ASSOC);
+        $stmtRisk = $this->pdo->prepare($riskSql);
+        $stmtRisk->execute($paPlainParams);
+        $riskRows = $stmtRisk->fetchAll(\PDO::FETCH_ASSOC);
         $riskDist = ['Low' => 0, 'Medium' => 0, 'High' => 0, 'Critical' => 0];
         foreach ($riskRows as $rr) {
             $lvl = ucfirst(strtolower($rr['risk_level']));
@@ -373,13 +541,15 @@ class PrivacyAssessment
         }
 
         // Recent Assessments
-        $recent = $this->pdo->query("
+        $stmtRecent = $this->pdo->prepare("
             SELECT pa.id, pa.title, pa.priority, pa.due_date, pa.calculated_risk_level AS risk_level, ast.status_name AS status
             FROM privacy_assessments pa
             LEFT JOIN assessment_statuses ast ON pa.status_id = ast.id
-            WHERE pa.deleted_at IS NULL
+            WHERE pa.deleted_at IS NULL{$paAliasClause}
             ORDER BY pa.id DESC LIMIT 5
-        ")->fetchAll(\PDO::FETCH_ASSOC);
+        ");
+        $stmtRecent->execute($paAliasParams);
+        $recent = $stmtRecent->fetchAll(\PDO::FETCH_ASSOC);
 
         return [
             'total' => (int)($counts['total'] ?? 0),
@@ -396,8 +566,17 @@ class PrivacyAssessment
     /**
      * Add entry to assessment status history
      */
-    public function addStatusHistory($assessmentId, $prevStatusId, $newStatusId, $changedBy, $reason = null)
+    public function addStatusHistory($assessmentId, $prevStatusId, $newStatusId, $changedBy, $reason = null, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_status_history', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_status_history (tenant_id, assessment_id, previous_status_id, new_status_id, changed_by, reason, changed_at)
+                VALUES (?, ?, ?, ?, ?, ?, NOW())
+            ");
+            return $stmt->execute([$tid, $assessmentId, $prevStatusId, $newStatusId, $changedBy, $reason]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO assessment_status_history (assessment_id, previous_status_id, new_status_id, changed_by, reason, changed_at)
             VALUES (?, ?, ?, ?, ?, NOW())
@@ -408,8 +587,10 @@ class PrivacyAssessment
     /**
      * Fetch chronological history for assessment
      */
-    public function getHistory($assessmentId)
+    public function getHistory($assessmentId, ?int $tenantId = null)
     {
+        $this->assertAssessmentBelongsToTenant($assessmentId, $tenantId);
+        [$tClause, $tParams] = $this->tenantClause('assessment_status_history', 'h', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT h.*, 
                    ast_old.status_name AS old_status, 
@@ -419,23 +600,24 @@ class PrivacyAssessment
             LEFT JOIN assessment_statuses ast_old ON h.previous_status_id = ast_old.id
             LEFT JOIN assessment_statuses ast_new ON h.new_status_id = ast_new.id
             LEFT JOIN users u ON h.changed_by = u.id
-            WHERE h.assessment_id = ?
+            WHERE h.assessment_id = ?{$tClause}
             ORDER BY h.id DESC
         ");
-        $stmt->execute([$assessmentId]);
+        $stmt->execute(array_merge([(int)$assessmentId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Update calculated risk score & risk level
      */
-    public function updateCalculatedRisk($assessmentId, $riskScore, $riskLevel)
+    public function updateCalculatedRisk($assessmentId, $riskScore, $riskLevel, ?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('privacy_assessments', '', $tenantId);
         $stmt = $this->pdo->prepare("
             UPDATE privacy_assessments 
             SET risk_score = ?, calculated_risk_level = ?, updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
-        return $stmt->execute([(int)$riskScore, $riskLevel, $assessmentId]);
+        return $stmt->execute(array_merge([(int)$riskScore, $riskLevel, (int)$assessmentId], $tParams));
     }
 }

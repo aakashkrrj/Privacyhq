@@ -47,12 +47,14 @@ $routes = [
     'notification-preferences' => 'pages/notification-preferences.php',
     'my-tasks'                 => 'pages/my-tasks.php',
     'executive-dashboard'      => 'pages/executive-dashboard.php',
+    'dpo-dashboard'            => 'pages/dpo-dashboard.php',
     'search'                   => 'pages/search.php'
 ];
 
 $pagePermissions = [
     'dashboard'                => 'view_dashboard',
     'executive-dashboard'      => 'view_dashboard',
+    'dpo-dashboard'            => 'view_dpo_analytics',
     'search'                   => 'view_dashboard',
     'consent'                  => 'manage_consents',
     'data-requests'            => 'manage_dsr',
@@ -77,13 +79,18 @@ $pagePermissions = [
     'review-assessment'        => 'view_dashboard',
     'role-management'          => 'manage_users',
     'my-tasks'                 => 'view_dashboard',
-    'edit-profile'             => 'view_dashboard',
-    'change-password'          => 'view_dashboard',
-    'notification-preferences' => 'view_dashboard'
+    'edit-profile'             => null,
+    'change-password'          => null,
+    'notification-preferences' => null
 ];
 
 $reqPermission = $pagePermissions[$currentPage] ?? null;
-if ($reqPermission && function_exists('require_permission')) {
+if ($reqPermission && function_exists('has_permission') && !has_permission($reqPermission)) {
+    if ($currentPage === 'dashboard') {
+        http_response_code(403);
+        echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>403 Forbidden</title></head><body style="font-family:sans-serif;padding:2rem;"><h1>403 Forbidden</h1><p>Your role does not have permission to access this section.</p><p><a href="index.php?page=edit-profile">Profile</a> | <a href="logout.php">Sign Out</a></p></body></html>';
+        exit;
+    }
     require_permission($reqPermission);
 }
 
@@ -94,19 +101,20 @@ $current_user_id = (int)($_SESSION['user_id'] ?? 1);
 $notifications_list = [];
 $unread_notifications_count = 0;
 
-if (isset($conn) && !$conn->connect_error) {
-    $notif_stmt = $conn->prepare("SELECT id, title, message, type, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 5");
+if (isset($conn) && !$conn->connect_error && isset($pdo)) {
+    $tid = \Backend\Core\TenantContext::getCurrentTenantId();
+    $hasNotifTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'notifications', 'tenant_id');
+    $notifSql = "SELECT id, title, message, type, is_read, created_at FROM notifications WHERE user_id = ?"
+        . ($hasNotifTenant ? " AND tenant_id = ?" : "") . " ORDER BY created_at DESC LIMIT 5";
+    $notif_stmt = $pdo->prepare($notifSql);
     if ($notif_stmt) {
-        $notif_stmt->bind_param("i", $current_user_id);
-        $notif_stmt->execute();
-        $notif_res = $notif_stmt->get_result();
-        while ($n_row = $notif_res->fetch_assoc()) {
+        $notif_stmt->execute($hasNotifTenant ? [$current_user_id, $tid] : [$current_user_id]);
+        while ($n_row = $notif_stmt->fetch(PDO::FETCH_ASSOC)) {
             if (empty($n_row['is_read'])) {
                 $unread_notifications_count++;
             }
             $notifications_list[] = $n_row;
         }
-        $notif_stmt->close();
     }
 }
 // END NEW CODE
@@ -126,6 +134,7 @@ if (isset($conn) && !$conn->connect_error) {
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0, viewport-fit=cover" name="viewport"/>
     <title>PrivacyHQ Dashboard</title>
+    <link rel="stylesheet" href="assets/css/sdc-fallback.css"/>
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>

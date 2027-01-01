@@ -61,13 +61,48 @@ document.getElementById('editRoleForm').addEventListener('submit', function(e) {
     submitRoleAction('update', new FormData(this));
 });
 
+function getRoleCsrfToken(formData) {
+    if (formData && formData.get('csrf_token')) {
+        return formData.get('csrf_token');
+    }
+    if (typeof window.ROLE_CSRF_TOKEN === 'string' && window.ROLE_CSRF_TOKEN !== '') {
+        return window.ROLE_CSRF_TOKEN;
+    }
+    if (typeof G_CSRF_TOKEN === 'string' && G_CSRF_TOKEN !== '') {
+        return G_CSRF_TOKEN;
+    }
+    const tokenInput = document.querySelector('input[name="csrf_token"]');
+    return tokenInput ? tokenInput.value : '';
+}
+
+async function parseRoleApiResponse(response) {
+    const text = await response.text();
+    let data = null;
+    try {
+        data = JSON.parse(text);
+    } catch (e) {
+        data = null;
+    }
+    if (!response.ok) {
+        const msg = (data && data.message) ? data.message : ('HTTP ' + response.status + ' request rejected.');
+        throw new Error(msg);
+    }
+    if (!data || typeof data !== 'object') {
+        throw new Error('Unexpected server response.');
+    }
+    return data;
+}
+
 function submitRoleAction(action, formData) {
     formData.append('action', action);
+    if (!formData.get('csrf_token')) {
+        formData.append('csrf_token', getRoleCsrfToken(formData));
+    }
     fetch('backend/api/roles/roles-api.php', {
         method: 'POST',
         body: formData
     })
-    .then(response => response.json())
+    .then(parseRoleApiResponse)
     .then(data => {
         if (data.success) {
             showSuccessToast(data.message);
@@ -80,7 +115,7 @@ function submitRoleAction(action, formData) {
     })
     .catch(err => {
         console.error(err);
-        alert('System error performing role updates.');
+        alert(err.message || 'System error performing role updates.');
     });
 }
 
@@ -89,12 +124,13 @@ function toggleRoleStatus(roleId) {
     const formData = new FormData();
     formData.append('action', 'toggle_status');
     formData.append('role_id', roleId);
+    formData.append('csrf_token', getRoleCsrfToken());
 
     fetch('backend/api/roles/roles-api.php', {
         method: 'POST',
         body: formData
     })
-    .then(response => response.json())
+    .then(parseRoleApiResponse)
     .then(data => {
         if (data.success) {
             showSuccessToast(data.message);
@@ -107,7 +143,7 @@ function toggleRoleStatus(roleId) {
     })
     .catch(err => {
         console.error(err);
-        alert('System error updating role status.');
+        alert(err.message || 'System error updating role status.');
     });
 }
 
@@ -119,12 +155,13 @@ function deleteRole(roleId) {
     const formData = new FormData();
     formData.append('action', 'delete');
     formData.append('role_id', roleId);
+    formData.append('csrf_token', getRoleCsrfToken());
 
     fetch('backend/api/roles/roles-api.php', {
         method: 'POST',
         body: formData
     })
-    .then(response => response.json())
+    .then(parseRoleApiResponse)
     .then(data => {
         if (data.success) {
             showSuccessToast(data.message);
@@ -137,7 +174,7 @@ function deleteRole(roleId) {
     })
     .catch(err => {
         console.error(err);
-        alert('System error deleting role.');
+        alert(err.message || 'System error deleting role.');
     });
 }
 
@@ -146,6 +183,7 @@ function togglePermission(checkbox, roleId, permissionId) {
     const formData = new FormData();
     formData.append('role_id', roleId);
     formData.append('permission_id', permissionId);
+    formData.append('csrf_token', getRoleCsrfToken());
 
     checkbox.disabled = true;
 
@@ -153,7 +191,7 @@ function togglePermission(checkbox, roleId, permissionId) {
         method: 'POST',
         body: formData
     })
-    .then(response => response.json())
+    .then(parseRoleApiResponse)
     .then(data => {
         checkbox.disabled = false;
         if (data.success) {
@@ -167,7 +205,7 @@ function togglePermission(checkbox, roleId, permissionId) {
         checkbox.disabled = false;
         checkbox.checked = !checkbox.checked;
         console.error(err);
-        alert('Failed to update permission mapping.');
+        alert(err.message || 'Failed to update permission mapping.');
     });
 }
 

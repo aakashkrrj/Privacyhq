@@ -14,6 +14,17 @@ if (session_status() === PHP_SESSION_NONE) {
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
 
+        <!-- DPO Analytics Dashboard -->
+        <?php if (has_permission('view_dpo_analytics')): ?>
+            <a href="index.php?page=dpo-dashboard" class="bg-surface-container-lowest border border-outline-variant rounded-xl p-5 flex items-center gap-4 hover:shadow-md transition">
+                <span class="material-symbols-outlined text-primary text-3xl">monitoring</span>
+                <div>
+                    <h3 class="font-semibold text-lg text-on-surface">DPO Analytics Dashboard</h3>
+                    <p class="text-sm text-on-surface-variant">Consent rates, DSAR SLAs, guardian &amp; audit integrity monitoring.</p>
+                </div>
+            </a>
+        <?php endif; ?>
+
         <!-- Vendor Risk -->
         <?php if (has_permission('manage_vendors')): ?>
             <a href="index.php?page=vendor-risk" class="bg-surface-container-lowest border border-outline-variant rounded-xl p-5 flex items-center gap-4 hover:shadow-md transition">

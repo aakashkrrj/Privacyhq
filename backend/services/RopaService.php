@@ -3,6 +3,10 @@
 
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class RopaService
 {
     private $pdo;
@@ -14,33 +18,33 @@ class RopaService
         $this->ropaModel = $ropaModel;
     }
 
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        return $this->ropaModel->getDashboardMetrics();
+        return $this->ropaModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getList($search = null, $status = null, $department = null, $lawfulBasis = null, $controllerRole = null, $overdue = null, $page = 1, $pageSize = 10, $sortField = 'created_at', $sortDir = 'DESC')
+    public function getList($search = null, $status = null, $department = null, $lawfulBasis = null, $controllerRole = null, $overdue = null, $page = 1, $pageSize = 10, $sortField = 'created_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
         $page = max(1, (int)$page);
         $pageSize = max(1, min(100, (int)$pageSize));
         $offset = ($page - 1) * $pageSize;
 
-        return $this->ropaModel->getList($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, $pageSize, $offset, $sortField, $sortDir);
+        return $this->ropaModel->getList($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, $pageSize, $offset, $sortField, $sortDir, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
         if (empty($id) || !is_numeric($id)) {
             throw new \Exception("Valid ROPA record ID is required.");
         }
-        $ropa = $this->ropaModel->findById((int)$id);
+        $ropa = $this->ropaModel->findById((int)$id, TenantContext::getCurrentTenantId($tenantId));
         if (!$ropa) {
             throw new \Exception("ROPA processing activity record not found.");
         }
         return $ropa;
     }
 
-    public function createRopa($data, $userId = 1)
+    public function createRopa($data, $userId = 1, ?int $tenantId = null)
     {
         if (empty(trim($data['activity_name'] ?? ''))) {
             throw new \Exception("Processing activity name is required.");
@@ -55,10 +59,12 @@ class RopaService
             throw new \Exception("Lawful basis (Article 6) selection is required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+
         try {
             $this->pdo->beginTransaction();
 
-            $ropaId = $this->ropaModel->create($data, $userId);
+            $ropaId = $this->ropaModel->create($data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -82,10 +88,11 @@ class RopaService
             if (class_exists('\Backend\Services\WorkflowService')) {
                 try {
                     \Backend\Services\WorkflowService::dispatch('ropa.created', [
+                        'tenant_id' => $tid,
                         'module' => 'ROPA',
                         'record_id' => $ropaId,
                         'title' => $data['activity_name'],
-                        'assigned_to' => 1,
+                        'assigned_to' => $userId ?: 1,
                         'created_by' => $userId
                     ]);
                 } catch (\Throwable $wt) {}
@@ -100,9 +107,10 @@ class RopaService
         }
     }
 
-    public function updateRopa($id, $data, $userId = 1)
+    public function updateRopa($id, $data, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         if (empty(trim($data['activity_name'] ?? ''))) {
             throw new \Exception("Processing activity name cannot be empty.");
@@ -114,7 +122,7 @@ class RopaService
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->ropaModel->update($id, $data, $userId);
+            $success = $this->ropaModel->update($id, $data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -138,14 +146,15 @@ class RopaService
         }
     }
 
-    public function deleteRopa($id, $userId = 1)
+    public function deleteRopa($id, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->ropaModel->delete($id, $userId);
+            $success = $this->ropaModel->delete($id, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -169,17 +178,17 @@ class RopaService
         }
     }
 
-    public function getHistory($ropaId)
+    public function getHistory($ropaId, ?int $tenantId = null)
     {
         if (empty($ropaId) || !is_numeric($ropaId)) {
             throw new \Exception("Valid ROPA ID is required.");
         }
-        return $this->ropaModel->getHistory((int)$ropaId);
+        return $this->ropaModel->getHistory((int)$ropaId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportReport($search = null, $status = null, $department = null, $lawfulBasis = null, $controllerRole = null, $overdue = null, $format = 'csv')
+    public function exportReport($search = null, $status = null, $department = null, $lawfulBasis = null, $controllerRole = null, $overdue = null, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->ropaModel->getList($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, 10000, 0, 'id', 'ASC');
+        $data = $this->ropaModel->getList($search, $status, $department, $lawfulBasis, $controllerRole, $overdue, 10000, 0, 'id', 'ASC', TenantContext::getCurrentTenantId($tenantId));
         $items = $data['items'];
 
         $filename = 'PrivacyHQ_ROPA_Article30_Report_' . date('Y-m-d');

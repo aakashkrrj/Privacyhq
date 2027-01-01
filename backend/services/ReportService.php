@@ -3,6 +3,8 @@
 
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
 class ReportService
 {
     private $pdo;
@@ -14,31 +16,32 @@ class ReportService
         $this->reportSummaryModel = $reportSummaryModel;
     }
 
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getDashboardMetrics();
+        return $this->reportSummaryModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getSummary()
+    public function getSummary(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getDashboardMetrics();
+        return $this->reportSummaryModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getExecutionsList($search = null, $reportType = null, $status = null, $executionType = null, $dateFrom = null, $dateTo = null, $page = 1, $pageSize = 10, $sortField = 'created_at', $sortDir = 'DESC')
+    public function getExecutionsList($search = null, $reportType = null, $status = null, $executionType = null, $dateFrom = null, $dateTo = null, $page = 1, $pageSize = 10, $sortField = 'created_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
         $page = max(1, (int)$page);
         $pageSize = max(1, min(100, (int)$pageSize));
         $offset = ($page - 1) * $pageSize;
 
-        return $this->reportSummaryModel->getExecutionsList($search, $reportType, $status, $executionType, $dateFrom, $dateTo, $pageSize, $offset, $sortField, $sortDir);
+        return $this->reportSummaryModel->getExecutionsList($search, $reportType, $status, $executionType, $dateFrom, $dateTo, $pageSize, $offset, $sortField, $sortDir, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getExecutionById($id)
+    public function getExecutionById($id, ?int $tenantId = null)
     {
         if (empty($id) || !is_numeric($id)) {
             throw new \Exception("Valid report execution ID is required.");
         }
-        $rec = $this->reportSummaryModel->getExecutionById((int)$id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $rec = $this->reportSummaryModel->getExecutionById((int)$id, $tid);
         if (!$rec) {
             throw new \Exception("Report execution record not found.");
         }
@@ -48,13 +51,14 @@ class ReportService
     /**
      * Generate custom database-backed report (Row 117)
      */
-    public function generateReport($data, $userId = 1)
+    public function generateReport($data, $userId = 1, ?int $tenantId = null)
     {
         $reportType = trim($data['report_type'] ?? '');
         if (empty($reportType)) {
             throw new \Exception("Report module / category selection is required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $title = trim($data['title'] ?? ($reportType . ' Governance Report'));
         $fileFormat = strtolower(trim($data['file_format'] ?? 'pdf'));
         $executionType = strtolower(trim($data['execution_type'] ?? 'manual'));
@@ -85,7 +89,7 @@ class ReportService
                 'execution_time_ms' => (int)round((microtime(true) - $startTime) * 1000)
             ];
 
-            $execId = $this->reportSummaryModel->createExecution($execData, $userId);
+            $execId = $this->reportSummaryModel->createExecution($execData, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -105,6 +109,7 @@ class ReportService
             if (class_exists('\Backend\Services\WorkflowService')) {
                 try {
                     \Backend\Services\WorkflowService::dispatch('report.generated', [
+                        'tenant_id' => $tid,
                         'module' => 'Report',
                         'record_id' => $execId,
                         'title' => $title,
@@ -123,12 +128,13 @@ class ReportService
         }
     }
 
-    public function deleteExecution($id, $userId = 1)
+    public function deleteExecution($id, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->getExecutionById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->getExecutionById($id, $tid);
         try {
             $this->pdo->beginTransaction();
-            $success = $this->reportSummaryModel->deleteExecution($id, $userId);
+            $success = $this->reportSummaryModel->deleteExecution($id, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Reports', 'Delete Execution', $userId, $id, json_encode(['title' => $existing['title']]), null);
@@ -147,16 +153,16 @@ class ReportService
     /**
      * Report Schedules Logic (Row 122)
      */
-    public function getSchedulesList($search = null, $status = null, $reportType = null, $page = 1, $pageSize = 10)
+    public function getSchedulesList($search = null, $status = null, $reportType = null, $page = 1, $pageSize = 10, ?int $tenantId = null)
     {
         $page = max(1, (int)$page);
         $pageSize = max(1, min(100, (int)$pageSize));
         $offset = ($page - 1) * $pageSize;
 
-        return $this->reportSummaryModel->getSchedulesList($search, $status, $reportType, $pageSize, $offset);
+        return $this->reportSummaryModel->getSchedulesList($search, $status, $reportType, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function createSchedule($data, $userId = 1)
+    public function createSchedule($data, $userId = 1, ?int $tenantId = null)
     {
         if (empty(trim($data['report_type'] ?? ''))) {
             throw new \Exception("Report module / category selection is required.");
@@ -165,10 +171,11 @@ class ReportService
             throw new \Exception("Schedule title is required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         try {
             $this->pdo->beginTransaction();
 
-            $schedId = $this->reportSummaryModel->createSchedule($data, $userId);
+            $schedId = $this->reportSummaryModel->createSchedule($data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -192,12 +199,13 @@ class ReportService
         }
     }
 
-    public function updateSchedule($id, $data, $userId = 1)
+    public function updateSchedule($id, $data, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->reportSummaryModel->updateSchedule($id, $data, $userId);
+            $success = $this->reportSummaryModel->updateSchedule($id, $data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Reports', 'Update Schedule', $userId, $id, null, json_encode($data));
@@ -213,15 +221,20 @@ class ReportService
         }
     }
 
-    public function toggleScheduleStatus($id, $status, $userId = 1)
+    public function toggleScheduleStatus($id, $status, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->reportSummaryModel->getScheduleById($id, $tid);
+        if (!$existing) {
+            throw new \Exception("Report schedule not found.");
+        }
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->reportSummaryModel->toggleScheduleStatus($id, $status, $userId);
+            $success = $this->reportSummaryModel->toggleScheduleStatus($id, $status, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
-                log_audit_event($this->pdo, 'Reports', 'Toggle Schedule Status', $userId, $id, null, $status);
+                log_audit_event($this->pdo, 'Reports', 'Toggle Schedule Status', $userId, $id, null, json_encode(['status' => $status]));
             }
 
             $this->pdo->commit();
@@ -234,15 +247,20 @@ class ReportService
         }
     }
 
-    public function deleteSchedule($id, $userId = 1)
+    public function deleteSchedule($id, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->reportSummaryModel->getScheduleById($id, $tid);
+        if (!$existing) {
+            throw new \Exception("Report schedule not found.");
+        }
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->reportSummaryModel->deleteSchedule($id, $userId);
+            $success = $this->reportSummaryModel->deleteSchedule($id, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
-                log_audit_event($this->pdo, 'Reports', 'Delete Schedule', $userId, $id, null, 'Schedule deleted');
+                log_audit_event($this->pdo, 'Reports', 'Delete Schedule', $userId, $id, null, json_encode(['status' => 'deleted']));
             }
 
             $this->pdo->commit();
@@ -265,7 +283,8 @@ class ReportService
 
         foreach ($due as $sched) {
             try {
-                // Generate report execution
+                $schedTenantId = isset($sched['tenant_id']) ? (int)$sched['tenant_id'] : TenantContext::DEFAULT_TENANT_ID;
+                // Generate report execution scoped to the schedule's owning tenant
                 $execData = [
                     'report_type' => $sched['report_type'],
                     'title' => '[Scheduled] ' . $sched['title'],
@@ -275,7 +294,7 @@ class ReportService
                     'file_format' => $sched['export_format'] ?? 'pdf'
                 ];
 
-                $this->generateReport($execData, $sched['created_by']);
+                $this->generateReport($execData, $sched['created_by'], $schedTenantId);
 
                 // Update schedule next run
                 $this->reportSummaryModel->updateScheduleAfterRun($sched['id'], $sched['frequency']);
@@ -289,33 +308,33 @@ class ReportService
     }
 
     // Report Domain Callbacks
-    public function getVendorRiskReport()
+    public function getVendorRiskReport(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getVendorRiskReport();
+        return $this->reportSummaryModel->getVendorRiskReport(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getRiskRegisterReport()
+    public function getRiskRegisterReport(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getRiskRegisterReport();
+        return $this->reportSummaryModel->getRiskRegisterReport(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getRopaReport()
+    public function getRopaReport(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getRopaReport();
+        return $this->reportSummaryModel->getRopaReport(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getPoliciesReport()
+    public function getPoliciesReport(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getPoliciesReport();
+        return $this->reportSummaryModel->getPoliciesReport(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getDsrReport()
+    public function getDsrReport(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getDsrReport();
+        return $this->reportSummaryModel->getDsrReport(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getIncidentReport()
+    public function getIncidentReport(?int $tenantId = null)
     {
-        return $this->reportSummaryModel->getIncidentReport();
+        return $this->reportSummaryModel->getIncidentReport(TenantContext::getCurrentTenantId($tenantId));
     }
 }

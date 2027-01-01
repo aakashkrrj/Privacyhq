@@ -20,7 +20,7 @@ class TaskController extends BaseController {
             $statusFilter = trim($_GET['status'] ?? 'Pending');
             $page = filter_input(INPUT_GET, 'p', FILTER_VALIDATE_INT) ?: 1;
 
-            $tasks = $this->taskService->getMyTasks($userId, $statusFilter, $page);
+            $tasks = $this->taskService->getMyTasks($userId, $statusFilter, $page, 20, $this->getTenantId());
             ApiResponse::success('Success', $tasks);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -38,7 +38,7 @@ class TaskController extends BaseController {
             }
 
             $userId = $this->getUserId();
-            $this->taskService->completeTask($taskId, $userId);
+            $this->taskService->completeTask($taskId, $userId, $this->getTenantId());
             ApiResponse::success('Task marked as completed successfully.');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());

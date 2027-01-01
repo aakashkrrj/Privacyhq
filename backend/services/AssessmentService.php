@@ -3,6 +3,12 @@
 
 namespace Backend\Services;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class AssessmentService
 {
     private $assessmentModel;
@@ -17,17 +23,19 @@ class AssessmentService
     /**
      * Create a new assessment
      */
-    public function createAssessment($processingActivityId, $templateId, $title, $assignedTo, $reviewerId, $priority, $dueDate, $creatorId)
+    public function createAssessment($processingActivityId, $templateId, $title, $assignedTo, $reviewerId, $priority, $dueDate, $creatorId, ?int $tenantId = null)
     {
         if (empty($title) || !$processingActivityId || !$templateId) {
             throw new \Exception("Required creation fields are missing.");
         }
 
-        $id = $this->assessmentModel->create($processingActivityId, $templateId, $title, $assignedTo, $reviewerId, $priority, $dueDate, $creatorId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $id = $this->assessmentModel->create($processingActivityId, $templateId, $title, $assignedTo, $reviewerId, $priority, $dueDate, $creatorId, $tid);
         
         // Dispatch workflow event
         if (class_exists('\Backend\Services\WorkflowService')) {
             \Backend\Services\WorkflowService::dispatch('assessment.assigned', [
+                'tenant_id' => $tid,
                 'module' => 'Assessment',
                 'record_id' => $id,
                 'title' => $title,
@@ -41,34 +49,36 @@ class AssessmentService
         return $id;
     }
 
-    public function updateAssessment($id, $title, $assignedTo, $reviewerId, $priority, $dueDate, $updaterId)
+    public function updateAssessment($id, $title, $assignedTo, $reviewerId, $priority, $dueDate, $updaterId, ?int $tenantId = null)
     {
         if (empty($id) || empty($title)) {
             throw new \Exception("Assessment ID and Title are required.");
         }
-        $existing = $this->assessmentModel->getById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->assessmentModel->getById($id, $tid);
         if (!$existing) {
             throw new \Exception("Assessment not found.");
         }
 
-        $res = $this->assessmentModel->update($id, $title, $assignedTo, $reviewerId, $priority, $dueDate);
+        $res = $this->assessmentModel->update($id, $title, $assignedTo, $reviewerId, $priority, $dueDate, $tid);
         if (function_exists('log_audit_event')) {
             log_audit_event($this->pdo, 'Assessment', 'Update', $updaterId, $id, json_encode(['title' => $existing['title']]), json_encode(['title' => $title]));
         }
         return $res;
     }
 
-    public function deleteAssessment($id, $updaterId)
+    public function deleteAssessment($id, $updaterId, ?int $tenantId = null)
     {
         if (empty($id)) {
             throw new \Exception("Assessment ID is required.");
         }
-        $existing = $this->assessmentModel->getById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->assessmentModel->getById($id, $tid);
         if (!$existing) {
             throw new \Exception("Assessment not found.");
         }
 
-        $res = $this->assessmentModel->delete($id);
+        $res = $this->assessmentModel->delete($id, $tid);
         if (function_exists('log_audit_event')) {
             log_audit_event($this->pdo, 'Assessment', 'Delete', $updaterId, $id, json_encode(['title' => $existing['title']]), null);
         }
@@ -78,22 +88,24 @@ class AssessmentService
     /**
      * Get list of assessments with record-level security checks
      */
-    public function getAssessmentsForUser($userId, $userRoleId)
+    public function getAssessmentsForUser($userId, $userRoleId, ?int $tenantId = null)
     {
-        // Super Admin (1) and DPO (2) can see everything. Others only see assigned.
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        // Super Admin (1) and DPO (2) can see everything within the active tenant. Others only see assigned.
         if ($userRoleId == 1 || $userRoleId == 2) {
-            return $this->assessmentModel->getList();
+            return $this->assessmentModel->getList(null, $tid);
         } else {
-            return $this->assessmentModel->getList($userId);
+            return $this->assessmentModel->getList($userId, $tid);
         }
     }
 
     /**
      * Get specific assessment checking permissions
      */
-    public function getAssessmentDetail($id, $userId, $userRoleId)
+    public function getAssessmentDetail($id, $userId, $userRoleId, ?int $tenantId = null)
     {
-        $assessment = $this->assessmentModel->getById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $assessment = $this->assessmentModel->getById($id, $tid);
         if (!$assessment) {
             throw new \Exception("Assessment not found.");
         }
@@ -101,11 +113,11 @@ class AssessmentService
         // Record-level security: ownership or global permission
         require_ownership_or_permission('manage_assessments', $assessment);
 
-        $questions = $this->assessmentModel->getQuestionsByTemplate($assessment['template_id']);
-        $responses = $this->assessmentModel->getResponses($id);
-        $notes = $this->assessmentModel->getNotes($id);
-        $documents = $this->assessmentModel->getDocuments($id);
-        $findings = $this->assessmentModel->getRiskFindings($id);
+        $questions = $this->assessmentModel->getQuestionsByTemplate($assessment['template_id'], $tid);
+        $responses = $this->assessmentModel->getResponses($id, $tid);
+        $notes = $this->assessmentModel->getNotes($id, $tid);
+        $documents = $this->assessmentModel->getDocuments($id, $tid);
+        $findings = $this->assessmentModel->getRiskFindings($id, $tid);
 
         return [
             'assessment' => $assessment,
@@ -120,9 +132,10 @@ class AssessmentService
     /**
      * Save dynamic questionnaire answers (draft status)
      */
-    public function saveResponses($assessmentId, $answers, $userId, $userRoleId)
+    public function saveResponses($assessmentId, $answers, $userId, $userRoleId, ?int $tenantId = null)
     {
-        $assessment = $this->assessmentModel->getById($assessmentId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $assessment = $this->assessmentModel->getById($assessmentId, $tid);
         if (!$assessment) {
             throw new \Exception("Assessment not found.");
         }
@@ -132,14 +145,14 @@ class AssessmentService
 
         // Update status to 'In Progress' if currently 'Draft' or 'Assigned'
         if (in_array($assessment['status'], ['Draft', 'Assigned'])) {
-            $this->assessmentModel->updateStatus($assessmentId, 'In Progress');
+            $this->assessmentModel->updateStatus($assessmentId, 'In Progress', $userId, null, $tid);
         }
 
         foreach ($answers as $questionId => $ans) {
             $textVal = is_string($ans) ? trim($ans) : '';
             $jsonVal = is_array($ans) ? json_encode($ans) : null;
             
-            $this->assessmentModel->saveResponse($assessmentId, $questionId, $textVal, $jsonVal, $userId);
+            $this->assessmentModel->saveResponse($assessmentId, $questionId, $textVal, $jsonVal, $userId, $tid);
         }
 
         return true;
@@ -148,9 +161,10 @@ class AssessmentService
     /**
      * Submit assessment for review
      */
-    public function submitAssessment($assessmentId, $userId, $userRoleId)
+    public function submitAssessment($assessmentId, $userId, $userRoleId, ?int $tenantId = null)
     {
-        $assessment = $this->assessmentModel->getById($assessmentId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $assessment = $this->assessmentModel->getById($assessmentId, $tid);
         if (!$assessment) {
             throw new \Exception("Assessment not found.");
         }
@@ -158,14 +172,15 @@ class AssessmentService
         require_ownership_or_permission('manage_assessments', $assessment);
 
         // Calculate scores and findings before status transition
-        $this->recalculateAssessmentRisks($assessmentId);
+        $this->recalculateAssessmentRisks($assessmentId, $tid);
 
         // Update status to 'Submitted'
-        $this->assessmentModel->updateStatus($assessmentId, 'Submitted');
+        $this->assessmentModel->updateStatus($assessmentId, 'Submitted', $userId, null, $tid);
 
         // Dispatch workflow event
         if (class_exists('\Backend\Services\WorkflowService')) {
             \Backend\Services\WorkflowService::dispatch('assessment.submitted', [
+                'tenant_id' => $tid,
                 'module' => 'Assessment',
                 'record_id' => $assessmentId,
                 'title' => $assessment['title'],
@@ -184,13 +199,17 @@ class AssessmentService
     /**
      * Recalculate score and findings from responses
      */
-    public function recalculateAssessmentRisks($assessmentId)
+    public function recalculateAssessmentRisks($assessmentId, ?int $tenantId = null)
     {
-        $assessment = $this->assessmentModel->getById($assessmentId);
-        $questions = $this->assessmentModel->getQuestionsByTemplate($assessment['template_id']);
-        $responses = $this->assessmentModel->getResponses($assessmentId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $assessment = $this->assessmentModel->getById($assessmentId, $tid);
+        if (!$assessment) {
+            throw new \Exception("Assessment not found.");
+        }
+        $questions = $this->assessmentModel->getQuestionsByTemplate($assessment['template_id'], $tid);
+        $responses = $this->assessmentModel->getResponses($assessmentId, $tid);
 
-        $this->assessmentModel->clearRiskFindings($assessmentId);
+        $this->assessmentModel->clearRiskFindings($assessmentId, $tid);
 
         $totalScore = 0;
 
@@ -230,7 +249,7 @@ class AssessmentService
             if ($hasRisk && $q['risk_category_id']) {
                 // risk_matrix: ID 1 = High (score >= 3), ID 2 = Low (score < 3)
                 $riskMatrixId = ($score >= 3) ? 1 : 2;
-                $this->assessmentModel->addRiskFinding($assessmentId, $q['risk_category_id'], $description, $riskMatrixId);
+                $this->assessmentModel->addRiskFinding($assessmentId, $q['risk_category_id'], $description, $riskMatrixId, $tid);
             }
         }
 
@@ -245,7 +264,7 @@ class AssessmentService
         }
 
         // Persist calculated score and level in DB
-        $this->assessmentModel->updateCalculatedRisk($assessmentId, $totalScore, $riskLevel);
+        $this->assessmentModel->updateCalculatedRisk($assessmentId, $totalScore, $riskLevel, $tid);
 
         return ['score' => $totalScore, 'risk_level' => $riskLevel];
     }
@@ -253,9 +272,10 @@ class AssessmentService
     /**
      * Approve assessment
      */
-    public function approveAssessment($assessmentId, $noteText, $userId, $userRoleId)
+    public function approveAssessment($assessmentId, $noteText, $userId, $userRoleId, ?int $tenantId = null)
     {
-        $assessment = $this->assessmentModel->getById($assessmentId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $assessment = $this->assessmentModel->getById($assessmentId, $tid);
         if (!$assessment) {
             throw new \Exception("Assessment not found.");
         }
@@ -265,18 +285,27 @@ class AssessmentService
             throw new \Exception("Access Denied: You are not designated as reviewer for this assessment.");
         }
 
-        $this->assessmentModel->updateStatus($assessmentId, 'Approved');
+        $this->assessmentModel->updateStatus($assessmentId, 'Approved', $userId, null, $tid);
 
         if (!empty($noteText)) {
-            $this->assessmentModel->addNote($assessmentId, $noteText, $userId);
+            $this->assessmentModel->addNote($assessmentId, $noteText, $userId, $tid);
         }
 
         // Push findings to Risk Register
-        $findings = $this->assessmentModel->getRiskFindings($assessmentId);
-        $stmtReg = $this->pdo->prepare("
-            INSERT INTO risk_register (title, category, likelihood, impact, mitigation, owner, status)
-            VALUES (?, ?, ?, ?, ?, ?, 'Open')
-        ");
+        $findings = $this->assessmentModel->getRiskFindings($assessmentId, $tid);
+        $rrHasTenant = SchemaHelper::hasColumn($this->pdo, 'risk_register', 'tenant_id');
+        if ($rrHasTenant) {
+            $stmtReg = $this->pdo->prepare("
+                INSERT INTO risk_register (tenant_id, title, category, likelihood, impact, mitigation, owner, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Open')
+            ");
+        } else {
+            $stmtReg = $this->pdo->prepare("
+                INSERT INTO risk_register (title, category, likelihood, impact, mitigation, owner, status)
+                VALUES (?, ?, ?, ?, ?, ?, 'Open')
+            ");
+        }
+        $effectiveTenant = (int)($assessment['tenant_id'] ?? $tid);
         foreach ($findings as $f) {
             // risk_matrix: ID 1 = High, ID 2 = Low
             $likelihood = ($f['inherent_risk_matrix_id'] == 1) ? 'High' : 'Medium';
@@ -284,19 +313,32 @@ class AssessmentService
             $mitigation = "Address finding: " . $f['description'];
             $owner = $assessment['assessor_email'] ?? 'Assessor';
 
-            $stmtReg->execute([
-                "PIA Risk - " . $assessment['title'],
-                $f['category_name'] ?? 'Compliance',
-                $likelihood,
-                $impact,
-                $mitigation,
-                $owner
-            ]);
+            if ($rrHasTenant) {
+                $stmtReg->execute([
+                    $effectiveTenant,
+                    "PIA Risk - " . $assessment['title'],
+                    $f['category_name'] ?? 'Compliance',
+                    $likelihood,
+                    $impact,
+                    $mitigation,
+                    $owner
+                ]);
+            } else {
+                $stmtReg->execute([
+                    "PIA Risk - " . $assessment['title'],
+                    $f['category_name'] ?? 'Compliance',
+                    $likelihood,
+                    $impact,
+                    $mitigation,
+                    $owner
+                ]);
+            }
         }
 
         // Dispatch workflow event
         if (class_exists('\Backend\Services\WorkflowService')) {
             \Backend\Services\WorkflowService::dispatch('assessment.approved', [
+                'tenant_id' => $effectiveTenant,
                 'module' => 'Assessment',
                 'record_id' => $assessmentId,
                 'title' => $assessment['title'],
@@ -314,9 +356,10 @@ class AssessmentService
     /**
      * Reject / Request Changes
      */
-    public function rejectAssessment($assessmentId, $noteText, $userId, $userRoleId)
+    public function rejectAssessment($assessmentId, $noteText, $userId, $userRoleId, ?int $tenantId = null)
     {
-        $assessment = $this->assessmentModel->getById($assessmentId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $assessment = $this->assessmentModel->getById($assessmentId, $tid);
         if (!$assessment) {
             throw new \Exception("Assessment not found.");
         }
@@ -326,15 +369,16 @@ class AssessmentService
         }
 
         // Update status to 'Rejected'
-        $this->assessmentModel->updateStatus($assessmentId, 'Rejected');
+        $this->assessmentModel->updateStatus($assessmentId, 'Rejected', $userId, null, $tid);
 
         if (!empty($noteText)) {
-            $this->assessmentModel->addNote($assessmentId, $noteText, $userId);
+            $this->assessmentModel->addNote($assessmentId, $noteText, $userId, $tid);
         }
 
         // Dispatch workflow event
         if (class_exists('\Backend\Services\WorkflowService')) {
             \Backend\Services\WorkflowService::dispatch('assessment.rejected', [
+                'tenant_id' => $tid,
                 'module' => 'Assessment',
                 'record_id' => $assessmentId,
                 'title' => $assessment['title'],
@@ -354,19 +398,22 @@ class AssessmentService
         return true;
     }
 
-    public function getDashboard()
+    public function getDashboard(?int $tenantId = null)
     {
-        return $this->assessmentModel->getDashboardMetrics();
+        return $this->assessmentModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getHistory($assessmentId)
+    public function getHistory($assessmentId, ?int $tenantId = null)
     {
-        return $this->assessmentModel->getHistory($assessmentId);
+        return $this->assessmentModel->getHistory($assessmentId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportAssessment($assessmentId, $format = 'csv')
+    public function exportAssessment($assessmentId, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->getAssessmentDetail($assessmentId, 1, 1);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $userId = $_SESSION['user_id'] ?? 1;
+        $roleId = $_SESSION['role_id'] ?? 1;
+        $data = $this->getAssessmentDetail($assessmentId, $userId, $roleId, $tid);
         $assessment = $data['assessment'];
         $questions = $data['questions'];
         $responses = $data['responses'];

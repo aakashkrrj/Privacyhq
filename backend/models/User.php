@@ -3,6 +3,9 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
 class User
 {
     private $pdo;
@@ -15,48 +18,59 @@ class User
     /**
      * Dashboard Telemetry Metrics (Row 132)
      */
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        $totalUsers = (int)$this->pdo->query("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL")->fetchColumn();
-        $activeUsers = (int)$this->pdo->query("SELECT COUNT(*) FROM users WHERE status = 'active' AND deleted_at IS NULL")->fetchColumn();
-        $inactiveUsers = (int)$this->pdo->query("SELECT COUNT(*) FROM users WHERE status = 'inactive' AND deleted_at IS NULL")->fetchColumn();
-        $suspendedUsers = (int)$this->pdo->query("SELECT COUNT(*) FROM users WHERE status = 'suspended' AND deleted_at IS NULL")->fetchColumn();
-        $recentUsers = (int)$this->pdo->query("SELECT COUNT(*) FROM users WHERE created_at >= NOW() - INTERVAL 30 DAY AND deleted_at IS NULL")->fetchColumn();
-        $loggedInRecently = (int)$this->pdo->query("SELECT COUNT(*) FROM users WHERE last_login_at >= NOW() - INTERVAL 30 DAY AND deleted_at IS NULL")->fetchColumn();
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
+        $tAnd = $hasTenant ? " AND tenant_id = ?" : "";
+        $tParams = $hasTenant ? [$tid] : [];
 
-        // Role Distribution
-        $roleStmt = $this->pdo->query("
+        $scalar = function (string $sql) use ($tParams): int {
+            $s = $this->pdo->prepare($sql);
+            $s->execute($tParams);
+            return (int)$s->fetchColumn();
+        };
+
+        $totalUsers = $scalar("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL{$tAnd}");
+        $activeUsers = $scalar("SELECT COUNT(*) FROM users WHERE status = 'active' AND deleted_at IS NULL{$tAnd}");
+        $inactiveUsers = $scalar("SELECT COUNT(*) FROM users WHERE status = 'inactive' AND deleted_at IS NULL{$tAnd}");
+        $suspendedUsers = $scalar("SELECT COUNT(*) FROM users WHERE status = 'suspended' AND deleted_at IS NULL{$tAnd}");
+        $recentUsers = $scalar("SELECT COUNT(*) FROM users WHERE created_at >= NOW() - INTERVAL 30 DAY AND deleted_at IS NULL{$tAnd}");
+        $loggedInRecently = $scalar("SELECT COUNT(*) FROM users WHERE last_login_at >= NOW() - INTERVAL 30 DAY AND deleted_at IS NULL{$tAnd}");
+
+        $roleStmt = $this->pdo->prepare("
             SELECT r.role_name, COUNT(u.id) AS count
             FROM roles r
-            LEFT JOIN users u ON r.id = u.role_id AND u.deleted_at IS NULL
+            LEFT JOIN users u ON r.id = u.role_id AND u.deleted_at IS NULL" . ($hasTenant ? " AND u.tenant_id = ?" : "") . "
             GROUP BY r.id, r.role_name
             ORDER BY r.id ASC
         ");
+        $roleStmt->execute($tParams);
         $roleDist = [];
         while ($row = $roleStmt->fetch(\PDO::FETCH_ASSOC)) {
             $roleDist[$row['role_name']] = (int)$row['count'];
         }
 
-        // Status Distribution
-        $statusStmt = $this->pdo->query("
+        $statusStmt = $this->pdo->prepare("
             SELECT status, COUNT(*) AS count
             FROM users
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$tAnd}
             GROUP BY status
         ");
+        $statusStmt->execute($tParams);
         $statusDist = [];
         while ($row = $statusStmt->fetch(\PDO::FETCH_ASSOC)) {
             $statusDist[$row['status']] = (int)$row['count'];
         }
 
-        // 14-Day Registration Trend
-        $trendStmt = $this->pdo->query("
+        $trendStmt = $this->pdo->prepare("
             SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS reg_date, COUNT(*) AS count
             FROM users
-            WHERE created_at >= NOW() - INTERVAL 14 DAY AND deleted_at IS NULL
+            WHERE created_at >= NOW() - INTERVAL 14 DAY AND deleted_at IS NULL{$tAnd}
             GROUP BY reg_date
             ORDER BY reg_date ASC
         ");
+        $trendStmt->execute($tParams);
         $dailyTrend = [];
         while ($row = $trendStmt->fetch(\PDO::FETCH_ASSOC)) {
             $dailyTrend[$row['reg_date']] = (int)$row['count'];
@@ -78,10 +92,17 @@ class User
     /**
      * Server-Side Paginated Users Register (Rows 133, 138)
      */
-    public function getUsersList($search = null, $roleId = null, $status = null, $dateFrom = null, $dateTo = null, $limit = 20, $offset = 0, $sortField = 'id', $sortDir = 'DESC')
+    public function getUsersList($search = null, $roleId = null, $status = null, $dateFrom = null, $dateTo = null, $limit = 20, $offset = 0, $sortField = 'id', $sortDir = 'DESC', ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $whereClauses = ["u.deleted_at IS NULL"];
         $params = [];
+
+        if ($hasTenant) {
+            $whereClauses[] = "u.tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(u.email LIKE ? OR u.first_name LIKE ? OR u.last_name LIKE ? OR u.phone LIKE ? OR CAST(u.id AS CHAR) LIKE ?)";
@@ -169,87 +190,100 @@ class User
         return $this->findById($id);
     }
 
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
-            SELECT 
-                u.id, 
-                u.first_name, 
-                u.last_name, 
-                u.email, 
-                u.phone, 
-                u.role_id, 
-                r.role_name, 
-                u.status, 
+            SELECT
+                u.id,
+                u.first_name,
+                u.last_name,
+                u.email,
+                u.phone,
+                u.role_id,
+                r.role_name,
+                u.status,
                 u.profile_image,
                 u.two_factor_enabled,
                 u.two_factor_updated_at,
-                u.last_login_at, 
-                u.created_at, 
+                u.last_login_at,
+                u.created_at,
                 u.updated_at
             FROM users u
             LEFT JOIN roles r ON u.role_id = r.id
-            WHERE u.id = ? AND u.deleted_at IS NULL
+            WHERE u.id = ? AND u.deleted_at IS NULL" . ($hasTenant ? " AND u.tenant_id = ?" : "") . "
             LIMIT 1
         ");
-        $stmt->execute([(int)$id]);
+        $stmt->execute($hasTenant ? [(int)$id, $tid] : [(int)$id]);
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
-    public function getUserWithAuth($id)
+    public function getUserWithAuth($id, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             SELECT u.*, r.role_name
             FROM users u
             LEFT JOIN roles r ON u.role_id = r.id
-            WHERE u.id = ? AND u.deleted_at IS NULL
+            WHERE u.id = ? AND u.deleted_at IS NULL" . ($hasTenant ? " AND u.tenant_id = ?" : "") . "
             LIMIT 1
         ");
-        $stmt->execute([(int)$id]);
+        $stmt->execute($hasTenant ? [(int)$id, $tid] : [(int)$id]);
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
-    public function getUserByEmail($email)
+    public function getUserByEmail($email, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             SELECT id, email, role_id, status, password_hash 
             FROM users 
-            WHERE LOWER(email) = LOWER(?) AND deleted_at IS NULL 
+            WHERE LOWER(email) = LOWER(?) AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
             LIMIT 1
         ");
-        $stmt->execute([trim($email)]);
+        $stmt->execute($hasTenant ? [trim($email), $tid] : [trim($email)]);
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Profile Updates (Row 142)
      */
-    public function updateProfile($userId, $firstName, $lastName, $phone)
+    public function updateProfile($userId, $firstName, $lastName, $phone, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             UPDATE users 
             SET first_name = ?, last_name = ?, phone = ?, updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([trim($firstName), trim($lastName), trim($phone), (int)$userId]);
+        return $stmt->execute($hasTenant
+            ? [trim($firstName), trim($lastName), trim($phone), (int)$userId, $tid]
+            : [trim($firstName), trim($lastName), trim($phone), (int)$userId]);
     }
 
-    public function updateProfileImage($userId, $imagePath)
+    public function updateProfileImage($userId, $imagePath, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             UPDATE users 
             SET profile_image = ?, updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([$imagePath, (int)$userId]);
+        return $stmt->execute($hasTenant ? [$imagePath, (int)$userId, $tid] : [$imagePath, (int)$userId]);
     }
 
     /**
      * Password Change (Row 143)
      */
-    public function changePassword($userId, $currentPassword, $newPassword)
+    public function changePassword($userId, $currentPassword, $newPassword, ?int $tenantId = null)
     {
-        $user = $this->getUserWithAuth($userId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $user = $this->getUserWithAuth($userId, $tid);
         if (!$user) {
             throw new \Exception("User account not found.");
         }
@@ -263,44 +297,60 @@ class User
         }
 
         $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             UPDATE users 
             SET password_hash = ?, updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([$newHash, (int)$userId]);
+        return $stmt->execute($hasTenant ? [$newHash, (int)$userId, $tid] : [$newHash, (int)$userId]);
     }
 
     /**
      * Two-Factor Authentication (Row 144)
      */
-    public function enable2fa($userId, $secret)
+    public function enable2fa($userId, $secret, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             UPDATE users 
             SET two_factor_enabled = 1, two_factor_secret = ?, two_factor_updated_at = NOW(), updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([$secret, (int)$userId]);
+        return $stmt->execute($hasTenant ? [$secret, (int)$userId, $tid] : [$secret, (int)$userId]);
     }
 
-    public function disable2fa($userId)
+    public function disable2fa($userId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
         $stmt = $this->pdo->prepare("
             UPDATE users 
             SET two_factor_enabled = 0, two_factor_secret = NULL, two_factor_updated_at = NOW(), updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([(int)$userId]);
+        return $stmt->execute($hasTenant ? [(int)$userId, $tid] : [(int)$userId]);
     }
 
     /**
      * Notification Preferences (Row 145)
      */
-    public function getNotificationPreferences($userId)
+    public function getNotificationPreferences($userId, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("SELECT * FROM notification_preferences WHERE user_id = ? LIMIT 1");
-        $stmt->execute([(int)$userId]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (!$this->findById($userId, $tid)) {
+            throw new \Exception("User account not found for the active tenant.");
+        }
+        $hasUserTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
+        $stmt = $this->pdo->prepare("
+            SELECT np.*
+            FROM notification_preferences np
+            INNER JOIN users u ON np.user_id = u.id
+            WHERE np.user_id = ? AND u.deleted_at IS NULL" . ($hasUserTenant ? " AND u.tenant_id = ?" : "") . "
+            LIMIT 1
+        ");
+        $stmt->execute($hasUserTenant ? [(int)$userId, $tid] : [(int)$userId]);
         $pref = $stmt->fetch(\PDO::FETCH_ASSOC);
         if (!$pref) {
             return [
@@ -317,9 +367,10 @@ class User
         return $pref;
     }
 
-    public function updateNotificationPreferences($userId, $email, $inApp, $incident, $consent, $assessment, $risk, $announcements)
+    public function updateNotificationPreferences($userId, $email, $inApp, $incident, $consent, $assessment, $risk, $announcements, ?int $tenantId = null)
     {
-        $existing = $this->getNotificationPreferences($userId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->getNotificationPreferences($userId, $tid);
         if (isset($existing['id'])) {
             $stmt = $this->pdo->prepare("
                 UPDATE notification_preferences 
@@ -340,89 +391,120 @@ class User
     /**
      * API Key Management (Row 146)
      */
-    public function createApiKey($userId, $keyName, $prefix, $hash, $scopes = 'read,write')
+    public function createApiKey($userId, $keyName, $prefix, $hash, $scopes = 'read,write', ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("
-            INSERT INTO api_keys (user_id, key_name, key_prefix, key_hash, scopes, status, created_at)
-            VALUES (?, ?, ?, ?, ?, 'active', NOW())
-        ");
-        $stmt->execute([(int)$userId, trim($keyName), trim($prefix), trim($hash), trim($scopes)]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'api_keys', 'tenant_id');
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO api_keys (tenant_id, user_id, key_name, key_prefix, key_hash, scopes, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'active', NOW())
+            ");
+            $stmt->execute([$tid, (int)$userId, trim($keyName), trim($prefix), trim($hash), trim($scopes)]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO api_keys (user_id, key_name, key_prefix, key_hash, scopes, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'active', NOW())
+            ");
+            $stmt->execute([(int)$userId, trim($keyName), trim($prefix), trim($hash), trim($scopes)]);
+        }
         return $this->pdo->lastInsertId();
     }
 
-    public function listApiKeys($userId)
+    public function listApiKeys($userId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'api_keys', 'tenant_id');
         $stmt = $this->pdo->prepare("
             SELECT id, key_name, key_prefix, scopes, last_used_at, expires_at, status, created_at, revoked_at
             FROM api_keys
-            WHERE user_id = ?
+            WHERE user_id = ?" . ($hasTenant ? " AND tenant_id = ?" : "") . "
             ORDER BY created_at DESC
         ");
-        $stmt->execute([(int)$userId]);
+        $stmt->execute($hasTenant ? [(int)$userId, $tid] : [(int)$userId]);
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
-    public function revokeApiKey($userId, $keyId)
+    public function revokeApiKey($userId, $keyId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'api_keys', 'tenant_id');
         $stmt = $this->pdo->prepare("
-            UPDATE api_keys 
-            SET status = 'revoked', revoked_at = NOW() 
-            WHERE id = ? AND user_id = ?
+            UPDATE api_keys
+            SET status = 'revoked', revoked_at = NOW()
+            WHERE id = ? AND user_id = ?" . ($hasTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([(int)$keyId, (int)$userId]);
+        return $stmt->execute($hasTenant ? [(int)$keyId, (int)$userId, $tid] : [(int)$keyId, (int)$userId]);
     }
 
     /**
      * Compliance Documents Vault (Row 148)
      */
-    public function createComplianceDocument($title, $category, $fileName, $origName, $filePath, $fileSize, $mimeType, $userId)
+    public function createComplianceDocument($title, $category, $fileName, $origName, $filePath, $fileSize, $mimeType, $userId, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("
-            INSERT INTO compliance_documents (title, category, file_name, original_name, file_path, file_size, mime_type, uploaded_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
-        ");
-        $stmt->execute([trim($title), trim($category), $fileName, $origName, $filePath, (int)$fileSize, $mimeType, (int)$userId]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'compliance_documents', 'tenant_id');
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO compliance_documents (tenant_id, title, category, file_name, original_name, file_path, file_size, mime_type, uploaded_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            $stmt->execute([$tid, trim($title), trim($category), $fileName, $origName, $filePath, (int)$fileSize, $mimeType, (int)$userId]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO compliance_documents (title, category, file_name, original_name, file_path, file_size, mime_type, uploaded_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            $stmt->execute([trim($title), trim($category), $fileName, $origName, $filePath, (int)$fileSize, $mimeType, (int)$userId]);
+        }
         return $this->pdo->lastInsertId();
     }
 
-    public function listComplianceDocuments()
+    public function listComplianceDocuments(?int $tenantId = null)
     {
-        $stmt = $this->pdo->query("
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'compliance_documents', 'tenant_id');
+        $stmt = $this->pdo->prepare("
             SELECT 
                 d.*,
                 CONCAT(IFNULL(u.first_name,''), ' ', IFNULL(u.last_name,'')) AS uploader_name,
                 u.email AS uploader_email
             FROM compliance_documents d
             LEFT JOIN users u ON d.uploaded_by = u.id
-            WHERE d.deleted_at IS NULL
+            WHERE d.deleted_at IS NULL" . ($hasTenant ? " AND d.tenant_id = ?" : "") . "
             ORDER BY d.created_at DESC
         ");
+        $stmt->execute($hasTenant ? [$tid] : []);
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
-    public function getComplianceDocumentById($id)
+    public function getComplianceDocumentById($id, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'compliance_documents', 'tenant_id');
         $stmt = $this->pdo->prepare("
             SELECT d.*, u.email AS uploader_email
             FROM compliance_documents d
             LEFT JOIN users u ON d.uploaded_by = u.id
-            WHERE d.id = ? AND d.deleted_at IS NULL
+            WHERE d.id = ? AND d.deleted_at IS NULL" . ($hasTenant ? " AND d.tenant_id = ?" : "") . "
             LIMIT 1
         ");
-        $stmt->execute([(int)$id]);
+        $stmt->execute($hasTenant ? [(int)$id, $tid] : [(int)$id]);
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
-    public function deleteComplianceDocument($id)
+    public function deleteComplianceDocument($id, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("UPDATE compliance_documents SET deleted_at = NOW() WHERE id = ?");
-        return $stmt->execute([(int)$id]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'compliance_documents', 'tenant_id');
+        $stmt = $this->pdo->prepare("UPDATE compliance_documents SET deleted_at = NOW() WHERE id = ?" . ($hasTenant ? " AND tenant_id = ?" : ""));
+        return $stmt->execute($hasTenant ? [(int)$id, $tid] : [(int)$id]);
     }
 
     /**
      * Add New User (Row 134)
      */
-    public function createUser($data)
+    public function createUser($data, ?int $tenantId = null)
     {
         $firstName = trim($data['first_name'] ?? '');
         $lastName = trim($data['last_name'] ?? '');
@@ -433,21 +515,24 @@ class User
         $password = $data['password'] ?? '';
 
         $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
 
-        $stmt = $this->pdo->prepare("
-            INSERT INTO users 
-                (first_name, last_name, email, phone, role_id, status, password_hash, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-        ");
-        $stmt->execute([
-            $firstName,
-            $lastName,
-            $email,
-            $phone,
-            $roleId,
-            $status,
-            $passwordHash
-        ]);
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO users
+                    (tenant_id, first_name, last_name, email, phone, role_id, status, password_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+            $stmt->execute([$tid, $firstName, $lastName, $email, $phone, $roleId, $status, $passwordHash]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO users
+                    (first_name, last_name, email, phone, role_id, status, password_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+            $stmt->execute([$firstName, $lastName, $email, $phone, $roleId, $status, $passwordHash]);
+        }
 
         return $this->pdo->lastInsertId();
     }
@@ -455,7 +540,7 @@ class User
     /**
      * Update User (Row 135)
      */
-    public function updateUser($id, $data)
+    public function updateUser($id, $data, ?int $tenantId = null)
     {
         $firstName = trim($data['first_name'] ?? '');
         $lastName = trim($data['last_name'] ?? '');
@@ -463,68 +548,70 @@ class User
         $phone = trim($data['phone'] ?? '');
         $roleId = max(1, (int)($data['role_id'] ?? 5));
         $status = strtolower(trim($data['status'] ?? 'active'));
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
 
         if (!empty($data['password'])) {
             $passwordHash = password_hash($data['password'], PASSWORD_DEFAULT);
             $stmt = $this->pdo->prepare("
-                UPDATE users 
+                UPDATE users
                 SET first_name = ?, last_name = ?, email = ?, phone = ?, role_id = ?, status = ?, password_hash = ?, updated_at = NOW()
-                WHERE id = ? AND deleted_at IS NULL
+                WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
             ");
-            return $stmt->execute([
-                $firstName,
-                $lastName,
-                $email,
-                $phone,
-                $roleId,
-                $status,
-                $passwordHash,
-                (int)$id
-            ]);
+            $params = [$firstName, $lastName, $email, $phone, $roleId, $status, $passwordHash, (int)$id];
+            if ($hasTenant) $params[] = $tid;
+            return $stmt->execute($params);
         } else {
             $stmt = $this->pdo->prepare("
-                UPDATE users 
+                UPDATE users
                 SET first_name = ?, last_name = ?, email = ?, phone = ?, role_id = ?, status = ?, updated_at = NOW()
-                WHERE id = ? AND deleted_at IS NULL
+                WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . "
             ");
-            return $stmt->execute([
-                $firstName,
-                $lastName,
-                $email,
-                $phone,
-                $roleId,
-                $status,
-                (int)$id
-            ]);
+            $params = [$firstName, $lastName, $email, $phone, $roleId, $status, (int)$id];
+            if ($hasTenant) $params[] = $tid;
+            return $stmt->execute($params);
         }
     }
 
     /**
      * Soft Delete User with Self-Deletion Protection (Row 136)
      */
-    public function deleteUser($id, $currentUserId = 1)
+    public function deleteUser($id, $currentUserId = 1, ?int $tenantId = null)
     {
         $id = (int)$id;
         if ($id === (int)$currentUserId) {
             throw new \Exception("Security Violation: You cannot delete your own active administrator account.");
         }
-
-        $stmt = $this->pdo->prepare("UPDATE users SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND deleted_at IS NULL");
-        return $stmt->execute([$id]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'users', 'tenant_id');
+        $stmt = $this->pdo->prepare("UPDATE users SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : ""));
+        return $stmt->execute($hasTenant ? [$id, $tid] : [$id]);
     }
 
     /**
      * Roles & Permissions Matrix Management (Row 137)
      */
-    public function getRolesAndPermissionsMatrix()
+    public function getRolesAndPermissionsMatrix(?int $tenantId = null)
     {
-        $roles = $this->pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll(\PDO::FETCH_ASSOC);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (SchemaHelper::hasColumn($this->pdo, 'roles', 'tenant_id')) {
+            $stmtRoles = $this->pdo->prepare("SELECT * FROM roles WHERE (tenant_id IS NULL OR tenant_id = ?) ORDER BY id ASC");
+            $stmtRoles->execute([$tid]);
+            $roles = $stmtRoles->fetchAll(\PDO::FETCH_ASSOC);
+        } else {
+            $roles = $this->pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll(\PDO::FETCH_ASSOC);
+        }
         $permissions = $this->pdo->query("SELECT * FROM permissions ORDER BY module ASC, id ASC")->fetchAll(\PDO::FETCH_ASSOC);
 
         $mapping = [];
-        $mapStmt = $this->pdo->query("SELECT role_id, permission_id FROM role_permissions");
-        while ($row = $mapStmt->fetch(\PDO::FETCH_ASSOC)) {
-            $mapping[$row['role_id']][$row['permission_id']] = true;
+        $roleIds = array_map(static fn($r) => (int)$r['id'], $roles);
+        if (!empty($roleIds)) {
+            $placeholders = implode(',', array_fill(0, count($roleIds), '?'));
+            $mapStmt = $this->pdo->prepare("SELECT role_id, permission_id FROM role_permissions WHERE role_id IN ({$placeholders})");
+            $mapStmt->execute($roleIds);
+            while ($row = $mapStmt->fetch(\PDO::FETCH_ASSOC)) {
+                $mapping[$row['role_id']][$row['permission_id']] = true;
+            }
         }
 
         return [
@@ -534,11 +621,45 @@ class User
         ];
     }
 
-    public function saveRolePermissionsMatrix($roleId, array $permissionIds)
+    public function saveRolePermissionsMatrix($roleId, array $permissionIds, ?int $tenantId = null)
     {
         $roleId = (int)$roleId;
         if ($roleId <= 0) {
             throw new \Exception("Valid role ID is required.");
+        }
+        if ($roleId === 1) {
+            throw new \Exception("Super Admin permissions cannot be modified.");
+        }
+
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenantCol = SchemaHelper::hasColumn($this->pdo, 'roles', 'tenant_id');
+        $hasStatusCol = SchemaHelper::hasColumn($this->pdo, 'roles', 'status');
+
+        $cols = ['id'];
+        if ($hasTenantCol) {
+            $cols[] = 'tenant_id';
+        }
+        if ($hasStatusCol) {
+            $cols[] = 'status';
+        }
+        $stmtRole = $this->pdo->prepare("SELECT " . implode(', ', $cols) . " FROM roles WHERE id = ? LIMIT 1");
+        $stmtRole->execute([$roleId]);
+        $roleRow = $stmtRole->fetch(\PDO::FETCH_ASSOC);
+        if (!$roleRow) {
+            throw new \Exception("Role not found.");
+        }
+        if ($hasTenantCol) {
+            if ($roleRow['tenant_id'] !== null && (int)$roleRow['tenant_id'] !== $tid) {
+                throw new \Exception("Access Denied: role belongs to a different tenant.");
+            }
+            if ($roleRow['tenant_id'] === null && !TenantContext::isSingleTenantMode()) {
+                throw new \Exception("Built-in system baseline roles cannot be modified directly in multi-tenant mode; clone the role first.");
+            }
+        } elseif ($roleId <= 5 && !TenantContext::isSingleTenantMode()) {
+            throw new \Exception("Built-in system baseline roles cannot be modified directly; clone the role first.");
+        }
+        if ($hasStatusCol && ($roleRow['status'] ?? 'active') === 'disabled') {
+            throw new \Exception("Permissions cannot be modified on a disabled role.");
         }
 
         $this->pdo->beginTransaction();
@@ -561,8 +682,14 @@ class User
         }
     }
 
-    public function getAllRoles()
+    public function getAllRoles(?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (SchemaHelper::hasColumn($this->pdo, 'roles', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("SELECT * FROM roles WHERE (tenant_id IS NULL OR tenant_id = ?) ORDER BY id ASC");
+            $stmt->execute([$tid]);
+            return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+        }
         return $this->pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll(\PDO::FETCH_ASSOC);
     }
 }

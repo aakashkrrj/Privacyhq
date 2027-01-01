@@ -181,14 +181,14 @@ class UserService
         return $res;
     }
 
-    public function getRolesAndPermissionsMatrix()
+    public function getRolesAndPermissionsMatrix(?int $tenantId = null)
     {
-        return $this->userModel->getRolesAndPermissionsMatrix();
+        return $this->userModel->getRolesAndPermissionsMatrix($tenantId);
     }
 
-    public function saveRolePermissionsMatrix($roleId, array $permissionIds, $currentUserId = 1)
+    public function saveRolePermissionsMatrix($roleId, array $permissionIds, $currentUserId = 1, ?int $tenantId = null)
     {
-        $res = $this->userModel->saveRolePermissionsMatrix($roleId, $permissionIds);
+        $res = $this->userModel->saveRolePermissionsMatrix($roleId, $permissionIds, $tenantId);
 
         if (function_exists('log_audit_event')) {
             log_audit_event(
@@ -205,9 +205,9 @@ class UserService
         return $res;
     }
 
-    public function getAllRoles()
+    public function getAllRoles(?int $tenantId = null)
     {
-        return $this->userModel->getAllRoles();
+        return $this->userModel->getAllRoles($tenantId);
     }
 
     /**

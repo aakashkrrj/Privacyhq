@@ -1,6 +1,12 @@
 <?php
 namespace Backend\Services;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class DashboardService {
     private $pdo;
 
@@ -9,37 +15,81 @@ class DashboardService {
     }
 
     /**
+     * Execute a tenant-scoped COUNT(*) query for a table that may or may not have tenant_id yet.
+     */
+    private function countScoped(string $table, string $where = '1=1', string $joins = '', string $alias = '', array $params = [], ?int $tenantId = null): int {
+        if (!SchemaHelper::hasTable($this->pdo, $table)) {
+            return 0;
+        }
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        $sql = "SELECT COUNT(*) FROM {$table}" . ($alias !== '' ? " {$alias}" : "") . ($joins !== '' ? " {$joins}" : "") . " WHERE {$where}";
+        if (SchemaHelper::hasColumn($this->pdo, $table, 'tenant_id')) {
+            $sql .= " AND {$prefix}tenant_id = ?";
+            $params[] = $tid;
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
      * Get central dashboard KPIs.
      */
-    public function getKPIs($userId = null) {
+    public function getKPIs($userId = null, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $kpis = [];
 
         // 1. Pending Tasks
-        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM tasks WHERE status != 'Completed'" . ($userId ? " AND assigned_to = ?" : ""));
-        $stmt->execute($userId ? [$userId] : []);
-        $kpis['pending_tasks'] = (int)$stmt->fetchColumn();
+        $taskWhere = "status != 'Completed'";
+        $taskParams = [];
+        if ($userId) {
+            $taskWhere .= " AND assigned_to = ?";
+            $taskParams[] = $userId;
+        }
+        $kpis['pending_tasks'] = $this->countScoped('tasks', $taskWhere, '', '', $taskParams, $tid);
 
         // 2. Open Incidents
-        $kpis['open_incidents'] = (int)$this->pdo->query("SELECT COUNT(*) FROM incidents WHERE status = 'Open'")->fetchColumn();
+        $incWhere = "status = 'Open'";
+        if (SchemaHelper::hasColumn($this->pdo, 'incidents', 'deleted_at')) {
+            $incWhere .= " AND deleted_at IS NULL";
+        }
+        $kpis['open_incidents'] = $this->countScoped('incidents', $incWhere, '', '', [], $tid);
 
-        // 3. Pending DSR
-        $kpis['pending_dsr'] = (int)$this->pdo->query("SELECT COUNT(*) FROM dsr_requests WHERE status IN ('New', 'Under Review', 'In Progress')")->fetchColumn();
+        // 3. Pending DSR (prefer actual schema table data_requests; fall back to dsr_requests if present)
+        if (SchemaHelper::hasTable($this->pdo, 'data_requests')) {
+            $dsrWhere = "status IN ('open', 'assigned', 'verifying', 'processing', 'waiting') AND deleted_at IS NULL";
+            $kpis['pending_dsr'] = $this->countScoped('data_requests', $dsrWhere, '', '', [], $tid);
+        } else {
+            $kpis['pending_dsr'] = $this->countScoped('dsr_requests', "status IN ('New', 'Under Review', 'In Progress')", '', '', [], $tid);
+        }
 
         // 4. Pending Assessments
-        $kpis['pending_assessments'] = (int)$this->pdo->query("
-            SELECT COUNT(*) FROM privacy_assessments p
-            JOIN assessment_statuses s ON p.status_id = s.id
-            WHERE s.status_name IN ('Draft', 'Assigned', 'In Progress', 'Submitted', 'Under Review')
-        ")->fetchColumn();
+        $assWhere = "s.status_name IN ('Draft', 'Assigned', 'In Progress', 'Submitted', 'Under Review')";
+        if (SchemaHelper::hasColumn($this->pdo, 'privacy_assessments', 'deleted_at')) {
+            $assWhere .= " AND p.deleted_at IS NULL";
+        }
+        $kpis['pending_assessments'] = $this->countScoped(
+            'privacy_assessments',
+            $assWhere,
+            'JOIN assessment_statuses s ON p.status_id = s.id',
+            'p',
+            [],
+            $tid
+        );
 
         // 5. High Risks
-        $kpis['high_risks'] = (int)$this->pdo->query("SELECT COUNT(*) FROM risk_register WHERE likelihood = 'High' OR impact = 'High'")->fetchColumn();
+        $kpis['high_risks'] = $this->countScoped('risk_register', "(likelihood = 'High' OR impact = 'High')", '', '', [], $tid);
 
-        // 6. Policy Reviews (Policies in Draft or Under Review)
-        $kpis['policy_reviews'] = (int)$this->pdo->query("SELECT COUNT(*) FROM policies WHERE status IN ('Draft', 'Under Review')")->fetchColumn();
+        // 6. Policy Reviews (prefer actual schema table privacy_policies; fall back to policies if present)
+        if (SchemaHelper::hasTable($this->pdo, 'privacy_policies')) {
+            $kpis['policy_reviews'] = $this->countScoped('privacy_policies', "LOWER(status) IN ('draft', 'under_review', 'under review')", '', '', [], $tid);
+        } else {
+            $kpis['policy_reviews'] = $this->countScoped('policies', "status IN ('Draft', 'Under Review')", '', '', [], $tid);
+        }
 
         // 7. Vendor Reviews (Vendors in Under Audit status)
-        $kpis['vendor_reviews'] = (int)$this->pdo->query("SELECT COUNT(*) FROM vendor_assessments WHERE status = 'Under Audit'")->fetchColumn();
+        $kpis['vendor_reviews'] = $this->countScoped('vendor_assessments', "status = 'Under Audit'", '', '', [], $tid);
 
         return $kpis;
     }

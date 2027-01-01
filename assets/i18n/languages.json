@@ -1,0 +1,30 @@
+{
+  "version": "1.0",
+  "standard": "Constitution of India - Eighth Schedule + English",
+  "mandatory_initial_languages": ["en", "hi"],
+  "languages": [
+    { "code": "en", "name": "English", "native_name": "English", "eighth_schedule": false, "rtl": false, "mandatory": true, "pack_status": "approved" },
+    { "code": "hi", "name": "Hindi", "native_name": "हिन्दी", "eighth_schedule": true, "rtl": false, "mandatory": true, "pack_status": "approved" },
+    { "code": "as", "name": "Assamese", "native_name": "অসমীয়া", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "bn", "name": "Bengali", "native_name": "বাংলা", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "brx", "name": "Bodo", "native_name": "बड़ो", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "doi", "name": "Dogri", "native_name": "डोगरी", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "gu", "name": "Gujarati", "native_name": "ગુજરાતી", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "kn", "name": "Kannada", "native_name": "ಕನ್ನಡ", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "ks", "name": "Kashmiri", "native_name": "کٲشُر", "eighth_schedule": true, "rtl": true, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "kok", "name": "Konkani", "native_name": "कोंकणी", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "mai", "name": "Maithili", "native_name": "मैथिली", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "ml", "name": "Malayalam", "native_name": "മലയാളം", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "mni", "name": "Manipuri", "native_name": "ꯃꯩꯇꯩꯂꯣꯟ", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "mr", "name": "Marathi", "native_name": "मराठी", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "ne", "name": "Nepali", "native_name": "नेपाली", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "or", "name": "Odia", "native_name": "ଓଡ଼ିଆ", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "pa", "name": "Punjabi", "native_name": "ਪੰਜਾਬੀ", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "sa", "name": "Sanskrit", "native_name": "संस्कृतम्", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "sat", "name": "Santali", "native_name": "ᱥᱟᱱᱛᱟᱲᱤ", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "sd", "name": "Sindhi", "native_name": "سنڌي", "eighth_schedule": true, "rtl": true, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "ta", "name": "Tamil", "native_name": "தமிழ்", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "te", "name": "Telugu", "native_name": "తెలుగు", "eighth_schedule": true, "rtl": false, "mandatory": false, "pack_status": "pending_official_translation" },
+    { "code": "ur", "name": "Urdu", "native_name": "اردو", "eighth_schedule": true, "rtl": true, "mandatory": false, "pack_status": "pending_official_translation" }
+  ]
+}

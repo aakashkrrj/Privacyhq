@@ -1,6 +1,9 @@
 <?php
 namespace Backend\Services;
 
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class WorkflowService {
     private static $pdo = null;
     private static $registry = [
@@ -250,6 +253,7 @@ class WorkflowService {
         $module = $payload['module'] ?? 'Global';
         $recordId = $payload['record_id'] ?? 0;
         $performedBy = $payload['performed_by'] ?? ($_SESSION['user_id'] ?? 1);
+        $tenantId = \Backend\Core\TenantContext::getCurrentTenantId(isset($payload['tenant_id']) ? (int)$payload['tenant_id'] : null);
 
         // Parse placeholders in templates
         $parseTemplate = function($template) use ($payload) {
@@ -263,14 +267,15 @@ class WorkflowService {
             return $parsed;
         };
 
-        // 1. Complete prior tasks for sequential workflow dependency execution
+        // 1. Complete prior tasks for sequential workflow dependency execution (scoped by tenant)
         if (!empty($rules['complete_prior_tasks'])) {
+            $hasTasksTenant = \Backend\Core\SchemaHelper::hasColumn(self::$pdo, 'tasks', 'tenant_id');
             $stmtComplete = self::$pdo->prepare("
                 UPDATE tasks 
                 SET status = 'Completed', completed_at = NOW() 
-                WHERE module = ? AND record_id = ? AND status != 'Completed'
+                WHERE module = ? AND record_id = ? AND status != 'Completed'" . ($hasTasksTenant ? " AND tenant_id = ?" : "") . "
             ");
-            $stmtComplete->execute([$module, $recordId]);
+            $stmtComplete->execute($hasTasksTenant ? [$module, $recordId, $tenantId] : [$module, $recordId]);
         }
 
         // 2. Create dynamic Task
@@ -294,14 +299,14 @@ class WorkflowService {
                     $dueDate = $payload['due_date'] ?? date('Y-m-d', strtotime('+7 days'));
 
                     $taskService = new TaskService(self::$pdo);
-                    $taskId = $taskService->createTask($module, $recordId, $taskType, $taskTitle, $taskDesc, $assignedTo, $assignedBy, $priority, $dueDate);
+                    $taskId = $taskService->createTask($module, $recordId, $taskType, $taskTitle, $taskDesc, $assignedTo, $assignedBy, $priority, $dueDate, null, $tenantId);
                     
                     // Dispatch notification for task assignment
                     $notifyTitle = 'New Task Assigned';
                     $notifyMsg = "You have been assigned the task: " . $taskTitle;
                     
                     $notifyService = new NotificationService(self::$pdo);
-                    $notifyService->createNotification($assignedTo, $module, $recordId, 'Assignment', $priority, $notifyTitle, $notifyMsg);
+                    $notifyService->createNotification($assignedTo, $module, $recordId, 'Assignment', $priority, $notifyTitle, $notifyMsg, 'info', $tenantId);
                 } catch (\Throwable $te) {
                     // Log or ignore non-blocking task creation failure
                 }
@@ -322,7 +327,7 @@ class WorkflowService {
                 }
 
                 $notifyService = new NotificationService(self::$pdo);
-                $notifyService->createNotification($userId, $module, $recordId, $notifyConf['category'], $priority, $notifyTitle, $notifyMsg);
+                $notifyService->createNotification($userId, $module, $recordId, $notifyConf['category'], $priority, $notifyTitle, $notifyMsg, 'info', $tenantId);
             }
         }
 
@@ -330,7 +335,7 @@ class WorkflowService {
         if (!empty($rules['timeline'])) {
             $activityMsg = $parseTemplate($rules['timeline']);
             $activityService = new ActivityService(self::$pdo);
-            $activityService->logActivity($module, $recordId, $performedBy, $event, $payload['old_status'] ?? null, $payload['new_status'] ?? null, $payload);
+            $activityService->logActivity($module, $recordId, $performedBy, $event, $payload['old_status'] ?? null, $payload['new_status'] ?? null, $payload, $tenantId);
         }
 
         // 5. Write Audit Log

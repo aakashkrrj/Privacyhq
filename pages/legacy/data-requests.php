@@ -1,76 +1,88 @@
 <?php
 // pages/data-requests.php
 
-// 1. Database Connection Setup (MySQLi)
+// 1. Database Connection & Authorization Setup
 if (!isset($conn) && !isset($pdo)) {
-    if (file_exists(__DIR__ . '/../includes/db.php')) {
-        require_once __DIR__ . '/../includes/db.php';
+    if (file_exists(__DIR__ . '/../../includes/db.php')) {
+        require_once __DIR__ . '/../../includes/db.php';
     }
+}
+
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (empty($_SESSION['user_id'])) {
+    header('Location: ../../login.php');
+    exit;
+}
+if (function_exists('require_permission')) {
+    require_permission('manage_dsr');
 }
 
 if (!isset($conn) && isset($pdo) && $pdo instanceof mysqli) {
     $conn = $pdo;
 }
 
+$tid = \Backend\Core\TenantContext::getCurrentTenantId();
+$dsHasTenant = isset($pdo) && \Backend\Core\SchemaHelper::hasColumn($pdo, 'data_subjects', 'tenant_id');
+$drHasTenant = isset($pdo) && \Backend\Core\SchemaHelper::hasColumn($pdo, 'data_requests', 'tenant_id');
+
 $message = '';
 $error = '';
 
 // 2. Handle New Request Creation
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'create_request') {
-    $email = trim($_POST['email'] ?? '');
-    $request_type_ui = trim($_POST['request_type'] ?? 'Access');
-    $priority = trim($_POST['priority'] ?? 'Medium');
-
-    if (!empty($email)) {
-        if (isset($conn) && $conn) {
-            $identifier_hash = md5($email);
-            
-            // Map UI request types to DB ENUMs ('access','erasure','rectification','portability','objection')
-            $request_type = match($request_type_ui) {
-                'Deletion' => 'erasure',
-                'Access' => 'access',
-                'Portability' => 'portability',
-                'Rectification' => 'rectification',
-                default => 'access'
-            };
-            
-            // Get or create data_subject
-            $subject_id = null;
-            $stmt_ds = $conn->prepare("SELECT id FROM data_subjects WHERE identifier_hash = ?");
-            $stmt_ds->bind_param("s", $identifier_hash);
-            $stmt_ds->execute();
-            $res_ds = $stmt_ds->get_result();
-            if ($row = $res_ds->fetch_assoc()) {
-                $subject_id = $row['id'];
-            } else {
-                $stmt_insert = $conn->prepare("INSERT INTO data_subjects (identifier_hash, type) VALUES (?, 'customer')");
-                $stmt_insert->bind_param("s", $identifier_hash);
-                $stmt_insert->execute();
-                $subject_id = $conn->insert_id;
-                $stmt_insert->close();
-            }
-            $stmt_ds->close();
-
-            $req_code = 'REQ-' . rand(100, 999);
-            $due_date = date('Y-m-d', strtotime('+30 days'));
-            $progress = 10;
-            $status = 'open'; // ENUM for 'Pending'
-
-            $stmt = $conn->prepare("INSERT INTO data_requests (request_id_code, data_subject_id, request_type, priority, status, progress_percentage, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)");
-            if ($stmt) {
-                $stmt->bind_param("sississ", $req_code, $subject_id, $request_type, $priority, $status, $progress, $due_date);
-                if ($stmt->execute()) {
-                    $message = "New request $req_code created successfully!";
-                } else {
-                    $error = "Execution Error: " . $stmt->error;
-                }
-                $stmt->close();
-            } else {
-                $error = "Database Query Error: " . $conn->error;
-            }
-        }
+    $csrfToken = $_POST['csrf_token'] ?? '';
+    if (!function_exists('verify_csrf_token') || !is_string($csrfToken) || !verify_csrf_token($csrfToken)) {
+        $error = "CSRF token validation failed.";
     } else {
-        $error = "Email address is required.";
+        $email = trim($_POST['email'] ?? '');
+        $request_type_ui = trim($_POST['request_type'] ?? 'Access');
+        $priority = trim($_POST['priority'] ?? 'Medium');
+
+        if (!empty($email)) {
+            if (isset($pdo) && $pdo instanceof PDO) {
+                $identifier_hash = md5($email);
+                $request_type = match($request_type_ui) {
+                    'Deletion' => 'erasure',
+                    'Access' => 'access',
+                    'Portability' => 'portability',
+                    'Rectification' => 'rectification',
+                    default => 'access'
+                };
+
+                // Get or create data_subject within tenant
+                $stmt_ds = $pdo->prepare("SELECT id FROM data_subjects WHERE identifier_hash = ?" . ($dsHasTenant ? " AND tenant_id = ?" : "") . " LIMIT 1");
+                $stmt_ds->execute($dsHasTenant ? [$identifier_hash, $tid] : [$identifier_hash]);
+                $subject_id = $stmt_ds->fetchColumn();
+                if (!$subject_id) {
+                    if ($dsHasTenant) {
+                        $stmt_insert = $pdo->prepare("INSERT INTO data_subjects (tenant_id, identifier_hash, type) VALUES (?, ?, 'customer')");
+                        $stmt_insert->execute([$tid, $identifier_hash]);
+                    } else {
+                        $stmt_insert = $pdo->prepare("INSERT INTO data_subjects (identifier_hash, type) VALUES (?, 'customer')");
+                        $stmt_insert->execute([$identifier_hash]);
+                    }
+                    $subject_id = $pdo->lastInsertId();
+                }
+
+                $req_code = 'REQ-' . rand(100, 999);
+                $due_date = date('Y-m-d', strtotime('+30 days'));
+                $progress = 10;
+                $status = 'open';
+
+                if ($drHasTenant) {
+                    $stmt = $pdo->prepare("INSERT INTO data_requests (tenant_id, request_id_code, data_subject_id, request_type, priority, status, progress_percentage, due_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+                    $ok = $stmt->execute([$tid, $req_code, $subject_id, $request_type, $priority, $status, $progress, $due_date]);
+                } else {
+                    $stmt = $pdo->prepare("INSERT INTO data_requests (request_id_code, data_subject_id, request_type, priority, status, progress_percentage, due_date) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                    $ok = $stmt->execute([$req_code, $subject_id, $request_type, $priority, $status, $progress, $due_date]);
+                }
+                $message = $ok ? "New request $req_code created successfully!" : "Execution Error.";
+            }
+        } else {
+            $error = "Email address is required.";
+        }
     }
 }
 
@@ -79,35 +91,32 @@ if (isset($_GET['action_type']) && isset($_GET['req_id'])) {
     $req_id = intval($_GET['req_id']);
     $action_type = $_GET['action_type'];
 
-    if (isset($conn) && $conn) {
+    if (isset($pdo) && $pdo instanceof PDO && $req_id > 0) {
         if ($action_type === 'escalate') {
-            $stmt = $conn->prepare("UPDATE data_requests SET priority = 'Urgent', status = 'processing' WHERE id = ?");
-            $stmt->bind_param("i", $req_id);
-            $stmt->execute();
-            $message = "Request escalated to urgent priority!";
-            $stmt->close();
+            $stmt = $pdo->prepare("UPDATE data_requests SET priority = 'Urgent', status = 'processing' WHERE id = ?" . ($drHasTenant ? " AND tenant_id = ?" : ""));
+            $stmt->execute($drHasTenant ? [$req_id, $tid] : [$req_id]);
+            $message = $stmt->rowCount() > 0 ? "Request escalated to urgent priority!" : "Request not found for active tenant.";
         } elseif ($action_type === 'archive') {
-            $stmt = $conn->prepare("UPDATE data_requests SET status = 'completed', progress_percentage = 100 WHERE id = ?");
-            $stmt->bind_param("i", $req_id);
-            $stmt->execute();
-            $message = "Request completed and archived!";
-            $stmt->close();
+            $stmt = $pdo->prepare("UPDATE data_requests SET status = 'completed', progress_percentage = 100 WHERE id = ?" . ($drHasTenant ? " AND tenant_id = ?" : ""));
+            $stmt->execute($drHasTenant ? [$req_id, $tid] : [$req_id]);
+            $message = $stmt->rowCount() > 0 ? "Request completed and archived!" : "Request not found for active tenant.";
         }
     }
 }
 
-// 4. Fetch Existing Requests
+// 4. Fetch Existing Requests (tenant-scoped)
 $requests = [];
-if (isset($conn) && $conn) {
+if (isset($pdo) && $pdo instanceof PDO) {
     $query = "SELECT dr.id, dr.request_id_code AS req_code, ds.identifier_hash AS email, 
                      dr.request_type AS db_type, dr.priority, dr.status AS db_status, 
                      dr.progress_percentage AS progress, dr.due_date 
               FROM data_requests dr 
               JOIN data_subjects ds ON dr.data_subject_id = ds.id 
+              WHERE dr.deleted_at IS NULL" . ($drHasTenant ? " AND dr.tenant_id = ?" : "") . "
               ORDER BY dr.created_at DESC";
-    $result = $conn->query($query);
-    if ($result) {
-        while ($row = $result->fetch_assoc()) {
+    $stmtList = $pdo->prepare($query);
+    $stmtList->execute($drHasTenant ? [$tid] : []);
+    while ($row = $stmtList->fetch(PDO::FETCH_ASSOC)) {
             // Map DB ENUMs back to UI Text
             $row['request_type'] = match($row['db_type']) {
                 'erasure' => 'Deletion',
@@ -132,7 +141,6 @@ if (isset($conn) && $conn) {
             
             $requests[] = $row;
         }
-    }
 }
 
 // Fallback seed data if database table is completely empty
@@ -315,6 +323,7 @@ $active_count = count(array_filter($requests, fn($r) => strtolower($r['status'])
 
         <form method="POST" action="index.php?page=data-requests" class="space-y-4">
             <input type="hidden" name="action" value="create_request">
+            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'] ?? '') ?>">
 
             <div>
                 <label class="block text-xs font-semibold text-gray-600 mb-1">Subject Email Address</label>

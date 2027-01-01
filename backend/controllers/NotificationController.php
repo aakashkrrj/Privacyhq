@@ -20,8 +20,9 @@ class NotificationController extends BaseController {
             $unreadOnly = filter_input(INPUT_GET, 'unread_only', FILTER_VALIDATE_BOOLEAN) || filter_input(INPUT_GET, 'unread_only', FILTER_VALIDATE_INT);
             $limit = filter_input(INPUT_GET, 'limit', FILTER_VALIDATE_INT) ?: 20;
 
-            $data = $this->notificationService->getNotifications($userId, $unreadOnly, $limit);
-            $unreadCount = $this->notificationService->getUnreadCount($userId);
+            $tid = $this->getTenantId();
+            $data = $this->notificationService->getNotifications($userId, $unreadOnly, $limit, $tid);
+            $unreadCount = $this->notificationService->getUnreadCount($userId, $tid);
 
             ApiResponse::success('Success', [
                 'notifications' => $data,
@@ -38,7 +39,7 @@ class NotificationController extends BaseController {
     public function getUnreadCount() {
         try {
             $userId = $this->getUserId();
-            $count = $this->notificationService->getUnreadCount($userId);
+            $count = $this->notificationService->getUnreadCount($userId, $this->getTenantId());
             ApiResponse::success('Success', ['count' => $count]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -56,8 +57,9 @@ class NotificationController extends BaseController {
             }
 
             $userId = $this->getUserId();
-            $this->notificationService->markAsRead($id, $userId);
-            $unreadCount = $this->notificationService->getUnreadCount($userId);
+            $tid = $this->getTenantId();
+            $this->notificationService->markAsRead($id, $userId, $tid);
+            $unreadCount = $this->notificationService->getUnreadCount($userId, $tid);
             ApiResponse::success('Notification marked as read.', ['unread_count' => $unreadCount]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -70,7 +72,7 @@ class NotificationController extends BaseController {
     public function markAllAsRead() {
         try {
             $userId = $this->getUserId();
-            $this->notificationService->markAllAsRead($userId);
+            $this->notificationService->markAllAsRead($userId, $this->getTenantId());
             ApiResponse::success('All notifications marked as read.');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -88,7 +90,7 @@ class NotificationController extends BaseController {
             }
 
             $userId = $this->getUserId();
-            $this->notificationService->deleteNotification($id, $userId);
+            $this->notificationService->deleteNotification($id, $userId, $this->getTenantId());
             ApiResponse::success('Notification deleted.');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());

@@ -9,6 +9,10 @@ abstract class BaseController {
         return (int)($_SESSION['user_id'] ?? 0);
     }
 
+    protected function getTenantId(): int {
+        return TenantContext::getCurrentTenantId();
+    }
+
     protected function checkPermission(string $permission): void {
         if (function_exists('require_permission')) {
             require_permission($permission);

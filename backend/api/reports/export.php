@@ -6,7 +6,10 @@ require_once __DIR__ . '/../../core/XlsxGenerator.php';
 
 use Backend\Core\PdfGenerator;
 use Backend\Core\XlsxGenerator;
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
 
+$tid = TenantContext::getCurrentTenantId();
 $module = trim($_GET['module'] ?? $_GET['report_type'] ?? 'General');
 $format = strtolower(trim($_GET['format'] ?? 'pdf'));
 $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: 0;
@@ -14,7 +17,7 @@ $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: 0;
 try {
     $execRecord = null;
     if ($id > 0) {
-        $execRecord = $service->getExecutionById($id);
+        $execRecord = $service->getExecutionById($id, $tid);
         if ($execRecord) {
             $module = $execRecord['report_type'];
             $format = strtolower($execRecord['file_format']);
@@ -26,7 +29,7 @@ try {
     $headers = [];
 
     if ($module === 'Incident' || $module === 'Incident Summary') {
-        $rep = $service->getIncidentReport();
+        $rep = $service->getIncidentReport($tid);
         $data = $rep['incidents'];
         $headers = [
             'id' => 'ID',
@@ -36,7 +39,7 @@ try {
             'created_at' => 'Date Reported'
         ];
     } elseif ($module === 'Risk' || $module === 'Risk Register') {
-        $rep = $service->getRiskRegisterReport();
+        $rep = $service->getRiskRegisterReport($tid);
         $data = $rep['risks'];
         $headers = [
             'id' => 'Risk ID',
@@ -48,7 +51,7 @@ try {
             'status' => 'Status'
         ];
     } elseif ($module === 'Vendor' || $module === 'Vendor Risk') {
-        $rep = $service->getVendorRiskReport();
+        $rep = $service->getVendorRiskReport($tid);
         $data = $rep['vendors'];
         $headers = [
             'id' => 'Vendor ID',
@@ -58,7 +61,7 @@ try {
             'risk_level' => 'Risk Rating'
         ];
     } elseif ($module === 'ROPA' || $module === 'ROPA Inventory') {
-        $rep = $service->getRopaReport();
+        $rep = $service->getRopaReport($tid);
         $data = $rep['activities'];
         $headers = [
             'ropa_code' => 'ROPA Code',
@@ -69,7 +72,7 @@ try {
             'status' => 'Status'
         ];
     } elseif ($module === 'Policies' || $module === 'Policies Report') {
-        $rep = $service->getPoliciesReport();
+        $rep = $service->getPoliciesReport($tid);
         $data = $rep['policies'];
         $headers = [
             'policy_code' => 'Policy Code',
@@ -80,7 +83,7 @@ try {
             'status' => 'Status'
         ];
     } elseif ($module === 'DSR' || $module === 'DSR Performance') {
-        $rep = $service->getDsrReport();
+        $rep = $service->getDsrReport($tid);
         $data = $rep['requests'];
         $headers = [
             'request_id_code' => 'DSR Code',
@@ -91,7 +94,12 @@ try {
             'created_at' => 'Date Requested'
         ];
     } else {
-        $stmt = $pdo->query("SELECT report_code, report_type, title, execution_type, file_format, status, created_at FROM report_executions WHERE deleted_at IS NULL ORDER BY id DESC");
+        if (SchemaHelper::hasColumn($pdo, 'report_executions', 'tenant_id')) {
+            $stmt = $pdo->prepare("SELECT report_code, report_type, title, execution_type, file_format, status, created_at FROM report_executions WHERE tenant_id = ? AND deleted_at IS NULL ORDER BY id DESC");
+            $stmt->execute([$tid]);
+        } else {
+            $stmt = $pdo->query("SELECT report_code, report_type, title, execution_type, file_format, status, created_at FROM report_executions WHERE deleted_at IS NULL ORDER BY id DESC");
+        }
         $data = $stmt->fetchAll(PDO::FETCH_ASSOC);
         $headers = [
             'report_code' => 'Code',

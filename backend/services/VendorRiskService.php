@@ -3,6 +3,10 @@
 
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class VendorRiskService
 {
     private $pdo;
@@ -14,30 +18,31 @@ class VendorRiskService
         $this->vendorRiskModel = $vendorRiskModel;
     }
 
-    public function getDashboardTelemetry()
+    public function getDashboardTelemetry(?int $tenantId = null)
     {
-        return $this->vendorRiskModel->getDashboardTelemetry();
+        return $this->vendorRiskModel->getDashboardTelemetry(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getAssessment($vendorId)
+    public function getAssessment($vendorId, ?int $tenantId = null)
     {
         if (empty($vendorId)) {
             throw new \Exception("Valid Vendor ID is required.");
         }
-        $assessment = $this->vendorRiskModel->getAssessment($vendorId);
+        $assessment = $this->vendorRiskModel->getAssessment($vendorId, TenantContext::getCurrentTenantId($tenantId));
         if (!$assessment) {
             throw new \Exception("Vendor not found.");
         }
         return $assessment;
     }
 
-    public function saveAssessment($vendorId, $privacyScore, $securityScore, $operationalScore, $legalScore, $complianceStatus, $notes, $userId = 1)
+    public function saveAssessment($vendorId, $privacyScore, $securityScore, $operationalScore, $legalScore, $complianceStatus, $notes, $userId = 1, ?int $tenantId = null)
     {
         if (empty($vendorId)) {
             throw new \Exception("Valid Vendor ID is required.");
         }
 
-        $existing = $this->vendorRiskModel->getAssessment($vendorId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->vendorRiskModel->getAssessment($vendorId, $tid);
         if (!$existing) {
             throw new \Exception("Vendor not found.");
         }
@@ -53,7 +58,8 @@ class VendorRiskService
                 $legalScore,
                 $complianceStatus,
                 $notes,
-                $userId
+                $userId,
+                $tid
             );
 
             if (function_exists('log_audit_event')) {
@@ -73,10 +79,11 @@ class VendorRiskService
             // Dispatch workflow event if available
             if (class_exists('\Backend\Services\WorkflowService')) {
                 \Backend\Services\WorkflowService::dispatch('vendor.assessed', [
+                    'tenant_id' => $tid,
                     'module' => 'Vendor Risk',
                     'record_id' => $vendorId,
                     'title' => $existing['vendor_name'] . ' Risk Assessment',
-                    'assigned_to' => 11,
+                    'assigned_to' => $userId ?: null,
                     'created_by' => $userId
                 ]);
             }
@@ -90,23 +97,23 @@ class VendorRiskService
         }
     }
 
-    public function getHistory($vendorId)
+    public function getHistory($vendorId, ?int $tenantId = null)
     {
         if (empty($vendorId)) {
             throw new \Exception("Valid Vendor ID is required.");
         }
-        return $this->vendorRiskModel->getHistory($vendorId);
+        return $this->vendorRiskModel->getHistory($vendorId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getRiskList($search, $category, $risk, $compliance, $page = 1, $pageSize = 10)
+    public function getRiskList($search, $category, $risk, $compliance, $page = 1, $pageSize = 10, ?int $tenantId = null)
     {
         $offset = ($page - 1) * $pageSize;
-        return $this->vendorRiskModel->getRiskList($search, $category, $risk, $compliance, $pageSize, $offset);
+        return $this->vendorRiskModel->getRiskList($search, $category, $risk, $compliance, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportRiskReport($search = null, $category = null, $risk = null, $compliance = null, $format = 'csv')
+    public function exportRiskReport($search = null, $category = null, $risk = null, $compliance = null, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->vendorRiskModel->getRiskList($search, $category, $risk, $compliance, 10000, 0);
+        $data = $this->vendorRiskModel->getRiskList($search, $category, $risk, $compliance, 10000, 0, TenantContext::getCurrentTenantId($tenantId));
         $items = $data['items'];
 
         $filename = 'Vendor_Risk_Assessment_Report_' . date('Y-m-d');

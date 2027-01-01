@@ -1,6 +1,10 @@
 <?php
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class DataDiscoveryService {
     private $pdo;
     private $model;
@@ -10,24 +14,25 @@ class DataDiscoveryService {
         $this->model = $model ?: new \Backend\Models\DataDiscovery($pdo);
     }
 
-    public function getDashboard() {
-        return $this->model->getDashboardMetrics();
+    public function getDashboard(?int $tenantId = null) {
+        return $this->model->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getSources($search = '', $type = '', $risk = '', $status = '', $sortBy = 'id', $sortOrder = 'DESC', $page = 1, $pageSize = 10) {
+    public function getSources($search = '', $type = '', $risk = '', $status = '', $sortBy = 'id', $sortOrder = 'DESC', $page = 1, $pageSize = 10, ?int $tenantId = null) {
         $offset = ($page - 1) * $pageSize;
-        return $this->model->getSources($search, $type, $risk, $status, $sortBy, $sortOrder, $pageSize, $offset);
+        return $this->model->getSources($search, $type, $risk, $status, $sortBy, $sortOrder, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getSource($id) {
-        $source = $this->model->getSourceById($id);
+    public function getSource($id, ?int $tenantId = null) {
+        $source = $this->model->getSourceById($id, TenantContext::getCurrentTenantId($tenantId));
         if (!$source) {
             throw new \Exception("Data Source record not found.");
         }
         return $source;
     }
 
-    public function createSource($data, $userId) {
+    public function createSource($data, $userId, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $name = trim($data['name'] ?? '');
         $sourceType = trim($data['source_type'] ?? 'database');
         $connectionUri = trim($data['connection_uri'] ?? '');
@@ -44,7 +49,7 @@ class DataDiscoveryService {
 
         try {
             $this->pdo->beginTransaction();
-            $sourceId = $this->model->createSource($name, $sourceType, $connectionUri, $hostPort, $environment, $riskLevel, $status, $description, $piiTypes);
+            $sourceId = $this->model->createSource($name, $sourceType, $connectionUri, $hostPort, $environment, $riskLevel, $status, $description, $piiTypes, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Discovery', 'Create Source', $userId, $sourceId, null, json_encode(['name' => $name, 'type' => $sourceType]));
@@ -58,7 +63,8 @@ class DataDiscoveryService {
         }
     }
 
-    public function updateSource($id, $data, $userId) {
+    public function updateSource($id, $data, $userId, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $name = trim($data['name'] ?? '');
         $sourceType = trim($data['source_type'] ?? 'database');
         $connectionUri = trim($data['connection_uri'] ?? '');
@@ -73,14 +79,14 @@ class DataDiscoveryService {
             throw new \Exception("Source ID, Name, and Connection URI are required.");
         }
 
-        $existing = $this->model->getSourceById($id);
+        $existing = $this->model->getSourceById($id, $tid);
         if (!$existing) {
             throw new \Exception("Data Source not found.");
         }
 
         try {
             $this->pdo->beginTransaction();
-            $this->model->updateSource($id, $name, $sourceType, $connectionUri, $hostPort, $environment, $riskLevel, $status, $description, $piiTypes);
+            $this->model->updateSource($id, $name, $sourceType, $connectionUri, $hostPort, $environment, $riskLevel, $status, $description, $piiTypes, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Discovery', 'Update Source', $userId, $id, json_encode(['name' => $existing['name']]), json_encode(['name' => $name]));
@@ -94,15 +100,16 @@ class DataDiscoveryService {
         }
     }
 
-    public function deleteSource($id, $userId) {
-        $existing = $this->model->getSourceById($id);
+    public function deleteSource($id, $userId, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->model->getSourceById($id, $tid);
         if (!$existing) {
             throw new \Exception("Data Source not found.");
         }
 
         try {
             $this->pdo->beginTransaction();
-            $this->model->deleteSource($id);
+            $this->model->deleteSource($id, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Discovery', 'Delete Source', $userId, $id, json_encode(['name' => $existing['name']]), null);
@@ -116,20 +123,21 @@ class DataDiscoveryService {
         }
     }
 
-    public function triggerScan($sourceId, $scanType = 'full', $userId = null) {
-        $source = $this->model->getSourceById($sourceId);
+    public function triggerScan($sourceId, $scanType = 'full', $userId = null, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $source = $this->model->getSourceById($sourceId, $tid);
         if (!$source) {
             throw new \Exception("Selected Data Source does not exist.");
         }
 
-        $activeScan = $this->model->getActiveScanForSource($sourceId);
+        $activeScan = $this->model->getActiveScanForSource($sourceId, $tid);
         if ($activeScan) {
             throw new \Exception("A discovery scan is already running for this source.");
         }
 
         try {
             $this->pdo->beginTransaction();
-            $scanId = $this->model->createScan($sourceId, $scanType, $userId);
+            $scanId = $this->model->createScan($sourceId, $scanType, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event($this->pdo, 'Data Discovery', 'Trigger Scan', $userId, $scanId, null, json_encode(['source' => $source['name'], 'type' => $scanType]));
@@ -143,18 +151,23 @@ class DataDiscoveryService {
         }
     }
 
-    public function controlScan($scanId, $action, $userId = null) {
+    public function controlScan($scanId, $action, $userId = null, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $scan = $this->model->getScanById($scanId, $tid);
+        if (!$scan) {
+            throw new \Exception("Discovery scan not found.");
+        }
         try {
             $this->pdo->beginTransaction();
 
             if ($action === 'pause') {
-                $this->model->updateScanStatus($scanId, 'paused');
+                $this->model->updateScanStatus($scanId, 'paused', 100, 1000, 0, 0, 30, null, $tid);
             } else if ($action === 'resume') {
-                $this->model->updateScanStatus($scanId, 'scanning', 50);
+                $this->model->updateScanStatus($scanId, 'scanning', 50, 1000, 0, 0, 30, null, $tid);
             } else if ($action === 'cancel') {
-                $this->model->updateScanStatus($scanId, 'cancelled', 0, 0, 0, 0, 0, 'Cancelled by user');
+                $this->model->updateScanStatus($scanId, 'cancelled', 0, 0, 0, 0, 0, 'Cancelled by user', $tid);
             } else if ($action === 'complete') {
-                $this->model->updateScanStatus($scanId, 'completed', 100, 15400, 245000, 48, 180);
+                $this->model->updateScanStatus($scanId, 'completed', 100, 15400, 245000, 48, 180, null, $tid);
             }
 
             if (function_exists('log_audit_event')) {
@@ -169,18 +182,18 @@ class DataDiscoveryService {
         }
     }
 
-    public function getScanHistory($sourceId = null, $status = '', $page = 1, $pageSize = 10) {
+    public function getScanHistory($sourceId = null, $status = '', $page = 1, $pageSize = 10, ?int $tenantId = null) {
         $offset = ($page - 1) * $pageSize;
-        return $this->model->getScans($sourceId, $status, 'id', 'DESC', $pageSize, $offset);
+        return $this->model->getScans($sourceId, $status, 'id', 'DESC', $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getFindings($search = '', $category = '', $severity = '', $sourceId = null, $page = 1, $pageSize = 20) {
+    public function getFindings($search = '', $category = '', $severity = '', $sourceId = null, $page = 1, $pageSize = 20, ?int $tenantId = null) {
         $offset = ($page - 1) * $pageSize;
-        return $this->model->getFindings($search, $category, $severity, $sourceId, $pageSize, $offset);
+        return $this->model->getFindings($search, $category, $severity, $sourceId, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportReports($format = 'csv', $reportType = 'summary', $search = '', $category = '', $sourceId = null) {
-        $findings = $this->model->getFindings($search, $category, '', $sourceId, 10000, 0)['items'] ?? [];
+    public function exportReports($format = 'csv', $reportType = 'summary', $search = '', $category = '', $sourceId = null, ?int $tenantId = null) {
+        $findings = $this->model->getFindings($search, $category, '', $sourceId, 10000, 0, TenantContext::getCurrentTenantId($tenantId))['items'] ?? [];
 
         if ($format === 'csv' || $format === 'excel') {
             header('Content-Type: text/csv; charset=utf-8');

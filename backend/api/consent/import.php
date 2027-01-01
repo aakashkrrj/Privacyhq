@@ -11,6 +11,10 @@ require_once __DIR__ . '/../../../backend/controllers/ConsentController.php';
 ApiBootstrap::requireMethod('POST');
 ApiBootstrap::requireCsrf();
 
+if (function_exists('require_permission')) {
+    require_permission('manage_consents');
+}
+
 $consentModel = new \Backend\Models\Consent($pdo);
 $subjectModel = new \Backend\Models\DataSubject($pdo);
 $purposeModel = new \Backend\Models\ConsentPurpose($pdo);
@@ -111,7 +115,7 @@ while (($row = fgetcsv($handle)) !== false) {
 fclose($handle);
 
 if (function_exists('log_audit_event') && $successCount > 0) {
-    log_audit_event($pdo, 'Consent Management', 'Import CSV', $userId, null, null, "Imported {$successCount} consent records from CSV: {$fileName}");
+    log_audit_event($pdo, 'Consent Management', 'Import CSV', $userId, null, null, json_encode(['imported_count' => $successCount, 'file' => $fileName]));
 }
 
 Backend\Core\ApiResponse::success('Import processed', [

@@ -82,19 +82,35 @@ foreach ($permsData as $p) {
     }
 }
 
-// 4. Map default permissions for Super Admin (Role 1) & DPO (Role 2)
-$allPermsRes = $conn->query("SELECT id FROM permissions");
-$allPermIds = [];
+// 4. Map least-privilege default permissions by role
+$allPermsRes = $conn->query("SELECT id, permission_name FROM permissions");
+$permMap = [];
 while ($row = $allPermsRes->fetch_assoc()) {
-    $allPermIds[] = (int)$row['id'];
+    $permMap[$row['permission_name']] = (int)$row['id'];
 }
 
-foreach ($allPermIds as $pId) {
+$dpoPerms = [
+    'view_dashboard', 'view_dpo_analytics', 'view_reports', 'view_audit_logs',
+    'manage_ropa', 'manage_policies', 'manage_assessments', 'manage_incidents',
+    'manage_vendors', 'manage_dsr', 'manage_consents', 'view_cookie_governance',
+    'manage_consent_notices', 'manage_consent_managers', 'manage_webhooks',
+];
+$assessorPerms = ['view_dashboard', 'manage_assessments', 'manage_vendors'];
+$auditorPerms  = ['view_dashboard', 'view_audit_logs', 'view_reports'];
+
+foreach ($permMap as $pName => $pId) {
     // Super Admin (Role 1) gets all permissions
     $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id, created_at) VALUES (1, $pId, NOW())");
-    // DPO (Role 2) gets all permissions
-    $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id, created_at) VALUES (2, $pId, NOW())");
+    if (in_array($pName, $dpoPerms, true)) {
+        $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id, created_at) VALUES (2, $pId, NOW())");
+    }
+    if (in_array($pName, $assessorPerms, true)) {
+        $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id, created_at) VALUES (3, $pId, NOW())");
+    }
+    if (in_array($pName, $auditorPerms, true)) {
+        $conn->query("INSERT IGNORE INTO role_permissions (role_id, permission_id, created_at) VALUES (4, $pId, NOW())");
+    }
 }
 
-echo "Seeded default role_permissions matrix for Super Admin and DPO.\n";
+echo "Seeded least-privilege role_permissions matrix.\n";
 echo "User Management Migration completed successfully!\n";

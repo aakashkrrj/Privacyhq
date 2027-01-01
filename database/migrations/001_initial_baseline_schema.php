@@ -444,7 +444,8 @@ INSERT INTO role_permissions (role_id, permission_id)
 SELECT 2, id FROM permissions WHERE permission_name IN ('view_cookie_governance','manage_cookie_sources','run_cookie_scans','classify_cookies','manage_cookie_banner','view_cookie_reports')
 ON DUPLICATE KEY UPDATE role_id=role_id;
 INSERT INTO role_permissions (role_id, permission_id) 
-SELECT 3, id FROM permissions WHERE permission_name IN ('view_cookie_governance','manage_cookie_sources','run_cookie_scans','classify_cookies','manage_cookie_banner','view_cookie_reports';
+SELECT 3, id FROM permissions WHERE permission_name IN ('view_cookie_governance','manage_cookie_sources','run_cookie_scans','classify_cookies','manage_cookie_banner','view_cookie_reports')
+ON DUPLICATE KEY UPDATE role_id=role_id;
 ");
 
 // Table: activity_timeline (Source: db_schema.sql (Base Schema))

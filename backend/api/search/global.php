@@ -4,12 +4,13 @@ header("Content-Type: application/json");
 require_once __DIR__ . '/../../config/db.php';
 require_once __DIR__ . '/../../services/SearchService.php';
 
-// Auth Check
+// Auth & RBAC Check
 if (!isset($_SESSION['user_id'])) {
     http_response_code(401);
     echo json_encode(["success" => false, "message" => "Unauthorized"]);
     exit;
 }
+require_permission('view_dashboard');
 
 $query = $_GET['q'] ?? '';
 try {

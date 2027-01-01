@@ -3,6 +3,12 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class VendorRisk
 {
     private $pdo;
@@ -10,6 +16,15 @@ class VendorRisk
     public function __construct(\PDO $pdo)
     {
         $this->pdo = $pdo;
+    }
+
+    private function tenantClause(string $table, string $alias = '', ?int $tenantId = null): array
+    {
+        if (!SchemaHelper::hasColumn($this->pdo, $table, 'tenant_id')) {
+            return ['', []];
+        }
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        return [" AND {$prefix}tenant_id = ?", [TenantContext::getCurrentTenantId($tenantId)]];
     }
 
     /**
@@ -27,8 +42,10 @@ class VendorRisk
     /**
      * Get Dashboard Live Telemetry Metrics
      */
-    public function getDashboardTelemetry()
+    public function getDashboardTelemetry(?int $tenantId = null)
     {
+        [$vClause, $vParams] = $this->tenantClause('vendors', 'v', $tenantId);
+
         $kpiSql = "
             SELECT 
                 COUNT(v.id) AS total_vendors,
@@ -46,10 +63,12 @@ class VendorRisk
                 AVG(COALESCE(va.legal_score, 20)) AS avg_legal_score
             FROM vendors v
             LEFT JOIN vendor_assessments va ON v.id = va.vendor_id
-            WHERE v.deleted_at IS NULL
+            WHERE v.deleted_at IS NULL{$vClause}
         ";
 
-        $data = $this->pdo->query($kpiSql)->fetch(\PDO::FETCH_ASSOC);
+        $stmtKpi = $this->pdo->prepare($kpiSql);
+        $stmtKpi->execute($vParams);
+        $data = $stmtKpi->fetch(\PDO::FETCH_ASSOC);
 
         // Fetch recent risk assessments activity
         $recentSql = "
@@ -63,11 +82,13 @@ class VendorRisk
                 va.updated_at AS last_assessed_at
             FROM vendors v
             LEFT JOIN vendor_assessments va ON v.id = va.vendor_id
-            WHERE v.deleted_at IS NULL
+            WHERE v.deleted_at IS NULL{$vClause}
             ORDER BY COALESCE(va.updated_at, v.created_at) DESC
             LIMIT 5
         ";
-        $recent = $this->pdo->query($recentSql)->fetchAll(\PDO::FETCH_ASSOC);
+        $stmtRecent = $this->pdo->prepare($recentSql);
+        $stmtRecent->execute($vParams);
+        $recent = $stmtRecent->fetchAll(\PDO::FETCH_ASSOC);
 
         return [
             'total_vendors' => (int)($data['total_vendors'] ?? 0),
@@ -92,8 +113,9 @@ class VendorRisk
     /**
      * Get specific vendor risk assessment details
      */
-    public function getAssessment($vendorId)
+    public function getAssessment($vendorId, ?int $tenantId = null)
     {
+        [$vClause, $vParams] = $this->tenantClause('vendors', 'v', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT 
                 v.id AS vendor_id,
@@ -123,20 +145,21 @@ class VendorRisk
             FROM vendors v
             LEFT JOIN vendor_assessments va ON v.id = va.vendor_id
             LEFT JOIN users u ON va.assessed_by = u.id
-            WHERE v.id = ? AND v.deleted_at IS NULL
+            WHERE v.id = ? AND v.deleted_at IS NULL{$vClause}
             LIMIT 1
         ");
-        $stmt->execute([$vendorId]);
+        $stmt->execute(array_merge([(int)$vendorId], $vParams));
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Save/update vendor risk assessment and recalculate score deterministically
      */
-    public function saveAssessment($vendorId, $privacyScore, $securityScore, $operationalScore, $legalScore, $complianceStatus = 'Under Review', $notes = null, $userId = 1)
+    public function saveAssessment($vendorId, $privacyScore, $securityScore, $operationalScore, $legalScore, $complianceStatus = 'Under Review', $notes = null, $userId = 1, ?int $tenantId = null)
     {
-        // Fetch existing record for history logging
-        $existing = $this->getAssessment($vendorId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        // Fetch existing record for history logging (enforces tenant check)
+        $existing = $this->getAssessment($vendorId, $tid);
         if (!$existing) {
             throw new \Exception("Vendor not found.");
         }
@@ -156,8 +179,9 @@ class VendorRisk
         $prevStatus = $existing['compliance_status'] ?? 'Under Review';
 
         // Check if assessment row exists in vendor_assessments
-        $checkStmt = $this->pdo->prepare("SELECT id FROM vendor_assessments WHERE vendor_id = ?");
-        $checkStmt->execute([$vendorId]);
+        [$vaClause, $vaParams] = $this->tenantClause('vendor_assessments', '', $tid);
+        $checkStmt = $this->pdo->prepare("SELECT id FROM vendor_assessments WHERE vendor_id = ?{$vaClause}");
+        $checkStmt->execute(array_merge([(int)$vendorId], $vaParams));
         $assessmentId = $checkStmt->fetchColumn();
 
         if ($assessmentId) {
@@ -173,9 +197,9 @@ class VendorRisk
                     assessed_by = ?,
                     last_assessment_date = CURDATE(),
                     updated_at = NOW()
-                WHERE vendor_id = ?
+                WHERE vendor_id = ?{$vaClause}
             ");
-            $stmt->execute([
+            $stmt->execute(array_merge([
                 $calculatedScore,
                 $privacyScore,
                 $securityScore,
@@ -184,38 +208,60 @@ class VendorRisk
                 $complianceStatus,
                 $notes,
                 $userId,
-                $vendorId
-            ]);
+                (int)$vendorId
+            ], $vaParams));
         } else {
-            $stmt = $this->pdo->prepare("
-                INSERT INTO vendor_assessments 
-                    (vendor_id, risk_score, privacy_score, security_score, operational_score, legal_score, compliance_status, assessment_notes, assessed_by, last_assessment_date, created_at, updated_at)
-                VALUES 
-                    (?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), NOW(), NOW())
-            ");
-            $stmt->execute([
-                $vendorId,
-                $calculatedScore,
-                $privacyScore,
-                $securityScore,
-                $operationalScore,
-                $legalScore,
-                $complianceStatus,
-                $notes,
-                $userId
-            ]);
+            if (SchemaHelper::hasColumn($this->pdo, 'vendor_assessments', 'tenant_id')) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO vendor_assessments 
+                        (tenant_id, vendor_id, risk_score, privacy_score, security_score, operational_score, legal_score, compliance_status, assessment_notes, assessed_by, last_assessment_date, created_at, updated_at)
+                    VALUES 
+                        (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), NOW(), NOW())
+                ");
+                $stmt->execute([
+                    $tid,
+                    $vendorId,
+                    $calculatedScore,
+                    $privacyScore,
+                    $securityScore,
+                    $operationalScore,
+                    $legalScore,
+                    $complianceStatus,
+                    $notes,
+                    $userId
+                ]);
+            } else {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO vendor_assessments 
+                        (vendor_id, risk_score, privacy_score, security_score, operational_score, legal_score, compliance_status, assessment_notes, assessed_by, last_assessment_date, created_at, updated_at)
+                    VALUES 
+                        (?, ?, ?, ?, ?, ?, ?, ?, ?, CURDATE(), NOW(), NOW())
+                ");
+                $stmt->execute([
+                    $vendorId,
+                    $calculatedScore,
+                    $privacyScore,
+                    $securityScore,
+                    $operationalScore,
+                    $legalScore,
+                    $complianceStatus,
+                    $notes,
+                    $userId
+                ]);
+            }
         }
 
         // Synchronize vendors table risk level
+        [$vClause, $vParams] = $this->tenantClause('vendors', '', $tid);
         $stmtVendor = $this->pdo->prepare("
             UPDATE vendors 
             SET risk_level = ?, 
                 dpa_status = IF(? = 'Compliant', 'Signed', dpa_status),
                 next_assessment_date = DATE_ADD(CURDATE(), INTERVAL 6 MONTH),
                 updated_at = NOW()
-            WHERE id = ?
+            WHERE id = ?{$vClause}
         ");
-        $stmtVendor->execute([$newRiskLevel, $complianceStatus, $vendorId]);
+        $stmtVendor->execute(array_merge([$newRiskLevel, $complianceStatus, (int)$vendorId], $vParams));
 
         // Log entry to vendor_risk_history
         $this->addHistory(
@@ -227,7 +273,8 @@ class VendorRisk
             $prevStatus,
             $complianceStatus,
             $userId,
-            $notes ?: 'Risk assessment audit saved'
+            $notes ?: 'Risk assessment audit saved',
+            $tid
         );
 
         return [
@@ -245,8 +292,30 @@ class VendorRisk
     /**
      * Add entry to vendor_risk_history
      */
-    public function addHistory($vendorId, $prevScore, $newScore, $prevLevel, $newLevel, $prevStatus, $newStatus, $userId, $notes = null)
+    public function addHistory($vendorId, $prevScore, $newScore, $prevLevel, $newLevel, $prevStatus, $newStatus, $userId, $notes = null, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (SchemaHelper::hasColumn($this->pdo, 'vendor_risk_history', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO vendor_risk_history 
+                    (tenant_id, vendor_id, previous_risk_score, new_risk_score, previous_risk_level, new_risk_level, previous_status, new_status, changed_by, notes, changed_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ");
+            return $stmt->execute([
+                $tid,
+                $vendorId,
+                $prevScore,
+                $newScore,
+                $prevLevel,
+                $newLevel,
+                $prevStatus,
+                $newStatus,
+                $userId,
+                $notes
+            ]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO vendor_risk_history 
                 (vendor_id, previous_risk_score, new_risk_score, previous_risk_level, new_risk_level, previous_status, new_status, changed_by, notes, changed_at)
@@ -269,27 +338,38 @@ class VendorRisk
     /**
      * Get chronological risk history for vendor
      */
-    public function getHistory($vendorId)
+    public function getHistory($vendorId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (!$this->getAssessment($vendorId, $tid)) {
+            throw new \Exception("Vendor not found for the active tenant.");
+        }
+        [$hClause, $hParams] = $this->tenantClause('vendor_risk_history', 'h', $tid);
         $stmt = $this->pdo->prepare("
             SELECT h.*, 
                    u.email, u.first_name, u.last_name
             FROM vendor_risk_history h
             LEFT JOIN users u ON h.changed_by = u.id
-            WHERE h.vendor_id = ?
+            WHERE h.vendor_id = ?{$hClause}
             ORDER BY h.id DESC
         ");
-        $stmt->execute([$vendorId]);
+        $stmt->execute(array_merge([(int)$vendorId], $hParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Search, filter, and paginate vendor risk records
      */
-    public function getRiskList($search = null, $categoryFilter = null, $riskFilter = null, $complianceFilter = null, $limit = 10, $offset = 0)
+    public function getRiskList($search = null, $categoryFilter = null, $riskFilter = null, $complianceFilter = null, $limit = 10, $offset = 0, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $whereClauses = ["v.deleted_at IS NULL"];
         $params = [];
+
+        if (SchemaHelper::hasColumn($this->pdo, 'vendors', 'tenant_id')) {
+            $whereClauses[] = "v.tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(v.name LIKE ? OR v.service_type LIKE ? OR v.contact_name LIKE ?)";

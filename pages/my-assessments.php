@@ -1,6 +1,8 @@
 <?php
 // governance/pages/my-assessments.php
 require_once __DIR__ . '/../includes/db.php';
+require_once __DIR__ . '/../backend/core/TenantContext.php';
+require_once __DIR__ . '/../backend/core/SchemaHelper.php';
 
 // Authenticated check
 if (session_status() === PHP_SESSION_NONE) {
@@ -15,6 +17,8 @@ if (!$userId) {
 }
 
 /** @var PDO $pdo */
+$tid = \Backend\Core\TenantContext::getCurrentTenantId();
+$hasTenantCol = \Backend\Core\SchemaHelper::hasColumn($pdo, 'privacy_assessments', 'tenant_id');
 
 // Fetch assessments assigned only to the logged-in user (unless Super Admin/DPO who can view all assigned to them)
 $query = "
@@ -30,12 +34,12 @@ $query = "
     FROM privacy_assessments pa
     LEFT JOIN assessment_statuses ast ON pa.status_id = ast.id
     LEFT JOIN users u_rev ON pa.reviewer_id = u_rev.id
-    WHERE pa.assigned_to = ? AND pa.deleted_at IS NULL
+    WHERE pa.assigned_to = ? AND pa.deleted_at IS NULL" . ($hasTenantCol ? " AND pa.tenant_id = ?" : "") . "
     ORDER BY pa.id DESC
 ";
 
 $stmt = $pdo->prepare($query);
-$stmt->execute([$userId]);
+$stmt->execute($hasTenantCol ? [$userId, $tid] : [$userId]);
 $my_assessments = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Metrics

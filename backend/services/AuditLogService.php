@@ -3,7 +3,9 @@
 
 namespace Backend\Services;
 
+use Backend\Core\AuditChainService;
 use Backend\Core\PdfGenerator;
+use Backend\Core\TenantContext;
 use Backend\Core\XlsxGenerator;
 
 class AuditLogService
@@ -17,13 +19,15 @@ class AuditLogService
         $this->auditModel = $auditModel ?: new \Backend\Models\AuditLog($pdo);
     }
 
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        return $this->auditModel->getDashboardMetrics();
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        return $this->auditModel->getDashboardMetrics($tid);
     }
 
-    public function getLogs($filters = [], $page = 1, $limit = 20, $sortField = 'created_at', $sortDir = 'DESC')
+    public function getLogs($filters = [], $page = 1, $limit = 20, $sortField = 'created_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $page = max(1, (int)$page);
         $limit = max(1, min(200, (int)$limit));
         $offset = ($page - 1) * $limit;
@@ -35,7 +39,7 @@ class AuditLogService
         $dateFrom = $filters['date_from'] ?? $filters['date'] ?? null;
         $dateTo = $filters['date_to'] ?? null;
 
-        $res = $this->auditModel->getLogsList($search, $module, $action, $userId, $dateFrom, $dateTo, $limit, $offset, $sortField, $sortDir);
+        $res = $this->auditModel->getLogsList($search, $module, $action, $userId, $dateFrom, $dateTo, $limit, $offset, $sortField, $sortDir, $tid);
 
         // Sanitize items for frontend consumption
         foreach ($res['items'] as &$item) {
@@ -46,59 +50,85 @@ class AuditLogService
         return $res;
     }
 
-    public function getLogById($id)
+    public function getLogById($id, ?int $tenantId = null)
     {
         if (empty($id) || !is_numeric($id)) {
             throw new \Exception("Valid audit log ID is required.");
         }
-        $log = $this->auditModel->getLogById((int)$id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $log = $this->auditModel->getLogById((int)$id, $tid);
         if (!$log) {
             throw new \Exception("Audit log record not found.");
         }
+        TenantContext::assertRecordBelongsToTenant($log, $tid, 'Audit log');
         $log['old_value_sanitized'] = $this->sanitizeMetadata($log['old_value']);
         $log['new_value_sanitized'] = $this->sanitizeMetadata($log['new_value']);
         return $log;
     }
 
-    public function getRetentionSettings()
+    public function getRetentionSettings(?int $tenantId = null)
     {
-        return $this->auditModel->getRetentionSettings();
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        return $this->auditModel->getRetentionSettings($tid);
     }
 
-    public function saveRetentionSettings($data, $userId = 1)
+    public function saveRetentionSettings($data, $userId = 1, ?int $tenantId = null)
     {
-        $days = (int)($data['retention_days'] ?? 90);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $days = (int)($data['retention_days'] ?? AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS);
         $autoPurge = !empty($data['auto_purge_enabled']);
-        $archiveBeforePurge = !empty($data['archive_before_purge']);
+        $archiveBeforePurge = array_key_exists('archive_before_purge', $data) ? !empty($data['archive_before_purge']) : true;
 
-        $res = $this->auditModel->saveRetentionSettings($days, $autoPurge, $archiveBeforePurge, $userId);
+        $res = $this->auditModel->saveRetentionSettings($days, $autoPurge, $archiveBeforePurge, $userId, $tid);
 
         if (function_exists('log_audit_event')) {
-            log_audit_event($this->pdo, 'Audit Logs', 'Update Retention Policy', $userId, 1, null, json_encode(['days' => $days, 'auto_purge' => $autoPurge]));
+            log_audit_event($this->pdo, 'Audit Logs', 'Update Retention Policy', $userId, 1, null, json_encode(['tenant_id' => $tid, 'days' => $days, 'auto_purge' => $autoPurge, 'archive_before_purge' => $archiveBeforePurge]));
         }
 
         return $res;
     }
 
-    public function purgeOldLogs($retentionDays = null, $userId = 1)
+    public function purgeOldLogs($retentionDays = null, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $settings = $this->getRetentionSettings($tid);
         if ($retentionDays === null) {
-            $settings = $this->getRetentionSettings();
-            $retentionDays = $settings['retention_days'];
+            $retentionDays = (int)$settings['retention_days'];
+        }
+        if ((int)$retentionDays < AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS) {
+            throw new \Exception(
+                "Purge denied: DPDP Rules Schedule I-B requires minimum 7-year (" . AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS . " days) audit log retention."
+            );
         }
 
         if (function_exists('log_audit_event')) {
-            log_audit_event($this->pdo, 'Audit Logs', 'Execute Retention Purge', $userId, null, null, json_encode(['retention_days' => $retentionDays]));
+            log_audit_event($this->pdo, 'Audit Logs', 'Execute Retention Purge', $userId, null, null, json_encode(['tenant_id' => $tid, 'retention_days' => (int)$retentionDays]));
         }
 
-        return $this->auditModel->purgeOldLogs($retentionDays, $userId);
+        return $this->auditModel->purgeOldLogs($retentionDays, $userId, $tid);
+    }
+
+    public function verifyIntegrity(?int $tenantId = null): array
+    {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        return [
+            'audit_logs' => AuditChainService::verifyTableChain($this->pdo, 'audit_logs', $tid),
+            'consent_history' => AuditChainService::verifyTableChain($this->pdo, 'consent_history', $tid),
+        ];
+    }
+
+    public function exportWormArchive(?int $tenantId = null, ?string $since = null): array
+    {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        return AuditChainService::buildWormArchiveBundle($this->pdo, $tid, $since);
     }
 
     /**
      * Export Audit Logs with Filter Preservation & Formula Injection Protection (Row 129)
      */
-    public function exportAuditLogs($filters = [], $format = 'csv', $userId = 1)
+    public function exportAuditLogs($filters = [], $format = 'csv', $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $list = $this->auditModel->getLogsList(
             $filters['search'] ?? null,
             $filters['module'] ?? null,
@@ -109,7 +139,8 @@ class AuditLogService
             10000,
             0,
             'created_at',
-            'DESC'
+            'DESC',
+            $tid
         );
 
         $data = $list['items'];

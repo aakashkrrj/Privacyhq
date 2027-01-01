@@ -25,7 +25,13 @@ $csrfToken = htmlspecialchars($_SESSION['csrf_token'] ?? '');
             <p class="text-body-md text-on-surface-variant mt-xs">Trace user activities, inspect security events, verify data mutations, export binary audits, and manage retention policies.</p>
         </div>
         <div class="flex flex-wrap gap-sm">
-            <button onclick="openRetentionModal()" class="inline-flex items-center justify-center px-4 py-2.5 text-title-md font-semibold text-white bg-primary rounded-xl hover:opacity-90 transition shadow-sm cursor-pointer">
+            <button type="button" onclick="verifyAuditIntegrity()" class="inline-flex items-center justify-center px-4 py-2.5 text-title-md font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl hover:bg-emerald-100 transition shadow-sm cursor-pointer">
+                <span class="material-symbols-outlined mr-1 text-[18px]">verified_user</span> Verify Integrity
+            </button>
+            <button type="button" onclick="exportWormArchive()" class="inline-flex items-center justify-center px-4 py-2.5 text-title-md font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-xl hover:bg-indigo-100 transition shadow-sm cursor-pointer">
+                <span class="material-symbols-outlined mr-1 text-[18px]">inventory_2</span> WORM Archive
+            </button>
+            <button type="button" onclick="openRetentionModal()" class="inline-flex items-center justify-center px-4 py-2.5 text-title-md font-semibold text-white bg-primary rounded-xl hover:opacity-90 transition shadow-sm cursor-pointer">
                 <span class="material-symbols-outlined mr-1 text-[18px]">policy</span> Retention Policy
             </button>
             <button onclick="openPurgeModal()" class="inline-flex items-center justify-center px-4 py-2.5 text-title-md font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl hover:bg-red-100 transition shadow-sm cursor-pointer">
@@ -200,19 +206,15 @@ $csrfToken = htmlspecialchars($_SESSION['csrf_token'] ?? '');
             <div>
                 <label class="block text-xs font-semibold text-on-surface-variant uppercase mb-1">Retention Duration (Days) *</label>
                 <select name="retention_days" id="ret_days" required class="w-full border border-outline-variant rounded-lg p-2.5 text-body-md focus:border-primary focus:outline-none bg-surface">
-                    <option value="30">30 Days Retention</option>
-                    <option value="60">60 Days Retention</option>
-                    <option value="90">90 Days Retention (Recommended)</option>
-                    <option value="180">180 Days (6 Months)</option>
-                    <option value="365">365 Days (1 Year)</option>
-                    <option value="3650">3650 Days (10 Years Compliance)</option>
+                    <option value="2557">2557 Days (7 Years Minimum — DPDP Compliance)</option>
+                    <option value="3650">3650 Days (10 Years Extended Compliance)</option>
                 </select>
-                <p class="text-caption text-on-surface-variant mt-1">Audit log records older than the selected threshold will be eligible for automated purging.</p>
+                <p class="text-caption text-on-surface-variant mt-1">Minimum 7-year retention (2557 days) is enforced per DPDP Rules Schedule I-B. Protected compliance logs cannot be purged within 7 years.</p>
             </div>
 
             <div class="flex items-center gap-2 pt-2">
                 <input type="checkbox" name="auto_purge_enabled" id="ret_auto_purge" value="1" class="w-4 h-4 text-primary rounded border-outline-variant">
-                <label for="ret_auto_purge" class="text-body-md font-semibold text-on-surface cursor-pointer">Enable Automated Background Retention Purging</label>
+                <label for="ret_auto_purge" class="text-body-md font-semibold text-on-surface cursor-pointer">Enable Automated Retention Purging (Logs Older Than Threshold Only)</label>
             </div>
 
             <div class="p-md bg-surface-container-low border border-outline-variant rounded-lg space-y-1">

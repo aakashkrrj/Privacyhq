@@ -41,23 +41,26 @@ function loadDashboard() {
         .then(data => {
             if (data.status === 'success' || data.success) {
                 const m = data.data.metrics || {};
-                document.getElementById('dash-total-flows').textContent = m.total_flows || 0;
-                document.getElementById('dash-connected-systems').textContent = m.connected_systems || 0;
-                document.getElementById('dash-high-risk-flows').textContent = m.high_risk_flows || 0;
-                document.getElementById('dash-encrypted-pct').textContent = (m.encrypted_pct || 100) + '%';
-                document.getElementById('dash-total-activities').textContent = m.total_activities || 0;
+                const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+                const setWidth = (id, pct) => { const el = document.getElementById(id); if (el) el.style.width = pct; };
+
+                setText('dash-total-flows', m.total_flows || 0);
+                setText('dash-connected-systems', m.connected_systems || 0);
+                setText('dash-high-risk-flows', m.high_risk_flows || 0);
+                setText('dash-encrypted-pct', (m.encrypted_pct || 100) + '%');
+                setText('dash-total-activities', m.total_activities || 0);
 
                 // Encryption bars
                 const encPct = m.encrypted_pct || 0;
                 const transPct = m.in_transit_pct || 0;
                 const plainPct = m.plaintext_pct || 0;
 
-                document.getElementById('bar-encrypted').style.width = encPct + '%';
-                document.getElementById('val-encrypted').textContent = encPct + '%';
-                document.getElementById('bar-transit').style.width = transPct + '%';
-                document.getElementById('val-transit').textContent = transPct + '%';
-                document.getElementById('bar-plain').style.width = plainPct + '%';
-                document.getElementById('val-plain').textContent = plainPct + '%';
+                setWidth('bar-encrypted', encPct + '%');
+                setText('val-encrypted', encPct + '%');
+                setWidth('bar-transit', transPct + '%');
+                setText('val-transit', transPct + '%');
+                setWidth('bar-plain', plainPct + '%');
+                setText('val-plain', plainPct + '%');
 
                 // Recent Activity Table
                 const recent = data.data.recent_activity || [];

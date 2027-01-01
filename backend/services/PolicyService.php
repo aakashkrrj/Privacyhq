@@ -3,6 +3,12 @@
 
 namespace Backend\Services;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class PolicyService
 {
     private $pdo;
@@ -14,33 +20,33 @@ class PolicyService
         $this->policyModel = $policyModel;
     }
 
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        return $this->policyModel->getDashboardMetrics();
+        return $this->policyModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getList($search = null, $status = null, $category = null, $department = null, $approvalStatus = null, $owner = null, $expired = null, $reviewDue = null, $page = 1, $pageSize = 10, $sortField = 'updated_at', $sortDir = 'DESC')
+    public function getList($search = null, $status = null, $category = null, $department = null, $approvalStatus = null, $owner = null, $expired = null, $reviewDue = null, $page = 1, $pageSize = 10, $sortField = 'updated_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
         $page = max(1, (int)$page);
         $pageSize = max(1, min(100, (int)$pageSize));
         $offset = ($page - 1) * $pageSize;
 
-        return $this->policyModel->getList($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, $pageSize, $offset, $sortField, $sortDir);
+        return $this->policyModel->getList($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, $pageSize, $offset, $sortField, $sortDir, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getPolicyById($id)
+    public function getPolicyById($id, ?int $tenantId = null)
     {
         if (empty($id) || !is_numeric($id)) {
             throw new \Exception("Valid policy document ID is required.");
         }
-        $policy = $this->policyModel->findById((int)$id);
+        $policy = $this->policyModel->findById((int)$id, TenantContext::getCurrentTenantId($tenantId));
         if (!$policy) {
             throw new \Exception("Policy document record not found.");
         }
         return $policy;
     }
 
-    public function createPolicy($data, $userId = 1)
+    public function createPolicy($data, $userId = 1, ?int $tenantId = null)
     {
         $title = trim($data['title'] ?? $data['policy_name'] ?? '');
         if (empty($title)) {
@@ -50,10 +56,12 @@ class PolicyService
             throw new \Exception("Policy category selection is required.");
         }
 
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+
         try {
             $this->pdo->beginTransaction();
 
-            $policyId = $this->policyModel->create($data, $userId);
+            $policyId = $this->policyModel->create($data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -73,10 +81,11 @@ class PolicyService
             if (class_exists('\Backend\Services\WorkflowService')) {
                 try {
                     \Backend\Services\WorkflowService::dispatch('policy.created', [
+                        'tenant_id' => $tid,
                         'module' => 'Policy',
                         'record_id' => $policyId,
                         'title' => $title,
-                        'assigned_to' => 1,
+                        'assigned_to' => $userId ?: 1,
                         'created_by' => $userId
                     ]);
                 } catch (\Throwable $wt) {}
@@ -91,14 +100,15 @@ class PolicyService
         }
     }
 
-    public function uploadPolicyVersion($policyId, $data, $userId = 1)
+    public function uploadPolicyVersion($policyId, $data, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->getPolicyById($policyId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->getPolicyById($policyId, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $versionId = $this->policyModel->uploadVersion($policyId, $data, $userId);
+            $versionId = $this->policyModel->uploadVersion($policyId, $data, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -123,9 +133,10 @@ class PolicyService
         }
     }
 
-    public function submitForApproval($policyId, $comments = '', $userId = 1)
+    public function submitForApproval($policyId, $comments = '', $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->getPolicyById($policyId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->getPolicyById($policyId, $tid);
         if ($existing['approval_status'] === 'approved' && $existing['status'] === 'active') {
             throw new \Exception("This policy is already approved and active.");
         }
@@ -133,7 +144,7 @@ class PolicyService
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->policyModel->recordApprovalAction($policyId, 'Submitted for Approval', 'draft', 'pending_approval', $comments, $userId, 'Author');
+            $success = $this->policyModel->recordApprovalAction($policyId, 'Submitted for Approval', 'draft', 'pending_approval', $comments, $userId, 'Author', $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -153,10 +164,11 @@ class PolicyService
             if (class_exists('\Backend\Services\WorkflowService')) {
                 try {
                     \Backend\Services\WorkflowService::dispatch('policy.submitted_for_approval', [
+                        'tenant_id' => $tid,
                         'module' => 'Policy',
                         'record_id' => $policyId,
                         'title' => $existing['policy_name'],
-                        'assigned_to' => 11, // DPO User ID
+                        'assigned_to' => $userId ?: null,
                         'created_by' => $userId
                     ]);
                 } catch (\Throwable $wt) {}
@@ -171,9 +183,10 @@ class PolicyService
         }
     }
 
-    public function processApprovalAction($policyId, $action, $comments = '', $userId = 1, $userRole = 'Compliance Officer')
+    public function processApprovalAction($policyId, $action, $comments = '', $userId = 1, $userRole = 'Compliance Officer', ?int $tenantId = null)
     {
-        $existing = $this->getPolicyById($policyId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->getPolicyById($policyId, $tid);
 
         $newStatus = 'draft';
         $newApproval = 'pending_approval';
@@ -197,7 +210,7 @@ class PolicyService
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->policyModel->recordApprovalAction($policyId, $actionLabel, $newStatus, $newApproval, $comments, $userId, $userRole);
+            $success = $this->policyModel->recordApprovalAction($policyId, $actionLabel, $newStatus, $newApproval, $comments, $userId, $userRole, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -221,40 +234,43 @@ class PolicyService
         }
     }
 
-    public function getVersions($policyId)
+    public function getVersions($policyId, ?int $tenantId = null)
     {
         if (empty($policyId) || !is_numeric($policyId)) {
             throw new \Exception("Valid policy ID is required.");
         }
-        return $this->policyModel->getVersions((int)$policyId);
+        return $this->policyModel->getVersions((int)$policyId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getHistory($policyName)
+    public function getHistory($policyName, ?int $tenantId = null)
     {
         if (empty($policyName)) {
             throw new \Exception("Policy name is required.");
         }
-        $stmt = $this->pdo->prepare("SELECT * FROM privacy_policies WHERE policy_name = ? AND deleted_at IS NULL ORDER BY id DESC");
-        $stmt->execute([$policyName]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'privacy_policies', 'tenant_id');
+        $stmt = $this->pdo->prepare("SELECT * FROM privacy_policies WHERE policy_name = ? AND deleted_at IS NULL" . ($hasTenant ? " AND tenant_id = ?" : "") . " ORDER BY id DESC");
+        $stmt->execute($hasTenant ? [$policyName, $tid] : [$policyName]);
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
-    public function getApprovalHistory($policyId)
+    public function getApprovalHistory($policyId, ?int $tenantId = null)
     {
         if (empty($policyId) || !is_numeric($policyId)) {
             throw new \Exception("Valid policy ID is required.");
         }
-        return $this->policyModel->getApprovalHistory((int)$policyId);
+        return $this->policyModel->getApprovalHistory((int)$policyId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function deletePolicy($id, $userId = 1)
+    public function deletePolicy($id, $userId = 1, ?int $tenantId = null)
     {
-        $existing = $this->getPolicyById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->getPolicyById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->policyModel->delete($id, $userId);
+            $success = $this->policyModel->delete($id, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -278,9 +294,9 @@ class PolicyService
         }
     }
 
-    public function exportReport($search = null, $status = null, $category = null, $department = null, $approvalStatus = null, $owner = null, $expired = null, $reviewDue = null, $format = 'csv')
+    public function exportReport($search = null, $status = null, $category = null, $department = null, $approvalStatus = null, $owner = null, $expired = null, $reviewDue = null, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->policyModel->getList($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, 10000, 0, 'id', 'ASC');
+        $data = $this->policyModel->getList($search, $status, $category, $department, $approvalStatus, $owner, $expired, $reviewDue, 10000, 0, 'id', 'ASC', TenantContext::getCurrentTenantId($tenantId));
         $items = $data['items'];
 
         $filename = 'PrivacyHQ_Policy_Library_Report_' . date('Y-m-d');

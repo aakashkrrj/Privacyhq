@@ -1,6 +1,12 @@
 <?php
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class CookieGovernance {
     private $pdo;
 
@@ -14,7 +20,13 @@ class CookieGovernance {
     }
 
     // 1. Dashboard Metrics & Analytics
-    public function getDashboardMetrics() {
+    public function getDashboardMetrics(?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+        $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+        $hasScanTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_scans', 'tenant_id');
+        $hasLogTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_consent_logs', 'tenant_id');
+
         // Basic Counts
         $sql = "
             SELECT 
@@ -27,22 +39,30 @@ class CookieGovernance {
                 SUM(IF(risk_level = 'medium', 1, 0)) as medium_risk,
                 SUM(IF(risk_level = 'low', 1, 0)) as low_risk
             FROM cookies
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL" . ($hasCookieTenant ? " AND tenant_id = ?" : "") . "
         ";
-        $counts = $this->pdo ? $this->pdo->query($sql)->fetch(\PDO::FETCH_ASSOC) : [];
+        $stmtCounts = $this->pdo->prepare($sql);
+        $stmtCounts->execute($hasCookieTenant ? [$tid] : []);
+        $counts = $stmtCounts->fetch(\PDO::FETCH_ASSOC) ?: [];
 
         $total = (int)($counts['total_cookies'] ?? 0);
         $active = (int)($counts['active_count'] ?? 0);
         $compliancePct = $total > 0 ? round(($active / $total) * 100, 1) . '%' : '100%';
 
         // Category Breakdown
+        $catParams = [];
         $catSql = "
             SELECT c.name as cat_name, COUNT(ck.id) as cookie_count
             FROM cookie_categories c
-            LEFT JOIN cookies ck ON ck.category_id = c.id AND ck.deleted_at IS NULL
+            LEFT JOIN cookies ck ON ck.category_id = c.id AND ck.deleted_at IS NULL" . ($hasCookieTenant ? " AND ck.tenant_id = ?" : "") . "
+            " . ($hasCatTenant ? "WHERE (c.tenant_id IS NULL OR c.tenant_id = ?)" : "") . "
             GROUP BY c.id, c.name
         ";
-        $catRows = $this->pdo ? $this->pdo->query($catSql)->fetchAll(\PDO::FETCH_ASSOC) : [];
+        if ($hasCookieTenant) $catParams[] = $tid;
+        if ($hasCatTenant) $catParams[] = $tid;
+        $stmtCats = $this->pdo->prepare($catSql);
+        $stmtCats->execute($catParams);
+        $catRows = $stmtCats->fetchAll(\PDO::FETCH_ASSOC);
 
         $categories = [
             'Necessary' => 0,
@@ -56,8 +76,10 @@ class CookieGovernance {
         }
 
         // Recent Scan Summary
-        $scanSql = "SELECT * FROM cookie_scans ORDER BY id DESC LIMIT 1";
-        $recentScan = $this->pdo ? $this->pdo->query($scanSql)->fetch(\PDO::FETCH_ASSOC) : null;
+        $scanSql = "SELECT * FROM cookie_scans" . ($hasScanTenant ? " WHERE tenant_id = ?" : "") . " ORDER BY id DESC LIMIT 1";
+        $stmtScan = $this->pdo->prepare($scanSql);
+        $stmtScan->execute($hasScanTenant ? [$tid] : []);
+        $recentScan = $stmtScan->fetch(\PDO::FETCH_ASSOC);
         if (!$recentScan) {
             $recentScan = [
                 'domain' => 'privacyhq.com',
@@ -72,9 +94,11 @@ class CookieGovernance {
             SELECT 
                 COUNT(*) as total_consents,
                 SUM(IF(consent_choice IN ('accept_all', 'custom'), 1, 0)) as opt_ins
-            FROM cookie_consent_logs
+            FROM cookie_consent_logs" . ($hasLogTenant ? " WHERE tenant_id = ?" : "") . "
         ";
-        $consentData = $this->pdo ? $this->pdo->query($consentSql)->fetch(\PDO::FETCH_ASSOC) : [];
+        $stmtConsent = $this->pdo->prepare($consentSql);
+        $stmtConsent->execute($hasLogTenant ? [$tid] : []);
+        $consentData = $stmtConsent->fetch(\PDO::FETCH_ASSOC) ?: [];
         $totalConsents = (int)($consentData['total_consents'] ?? 0);
         $optIns = (int)($consentData['opt_ins'] ?? 0);
         $optInRate = $totalConsents > 0 ? round(($optIns / $totalConsents) * 100, 1) . '%' : '100%';
@@ -84,10 +108,12 @@ class CookieGovernance {
             SELECT ck.*, c.name as category_name
             FROM cookies ck
             LEFT JOIN cookie_categories c ON ck.category_id = c.id
-            WHERE ck.deleted_at IS NULL
+            WHERE ck.deleted_at IS NULL" . ($hasCookieTenant ? " AND ck.tenant_id = ?" : "") . "
             ORDER BY ck.id DESC LIMIT 5
         ";
-        $recentCookies = $this->pdo ? $this->pdo->query($recentCookiesSql)->fetchAll(\PDO::FETCH_ASSOC) : [];
+        $stmtRecent = $this->pdo->prepare($recentCookiesSql);
+        $stmtRecent->execute($hasCookieTenant ? [$tid] : []);
+        $recentCookies = $stmtRecent->fetchAll(\PDO::FETCH_ASSOC);
 
         return [
             'metrics' => [
@@ -149,9 +175,16 @@ class CookieGovernance {
     }
 
     // 2. Cookies Listing, Search, Filter, Sort & Pagination
-    public function getCookies($search = '', $category = '', $partyType = '', $status = '', $riskLevel = '', $provider = '', $sortBy = 'id', $sortOrder = 'DESC', $limit = 10, $offset = 0) {
+    public function getCookies($search = '', $category = '', $partyType = '', $status = '', $riskLevel = '', $provider = '', $sortBy = 'id', $sortOrder = 'DESC', $limit = 10, $offset = 0, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
         $whereClauses = ["ck.deleted_at IS NULL"];
         $params = [];
+
+        if ($hasCookieTenant) {
+            $whereClauses[] = "ck.tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(ck.name LIKE ? OR ck.domain LIKE ? OR ck.provider LIKE ? OR ck.purpose LIKE ?)";
@@ -212,37 +245,71 @@ class CookieGovernance {
         return ['total' => $total, 'items' => $items];
     }
 
-    public function getCookieById($id) {
+    public function getCookieById($id, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
         $stmt = $this->pdo->prepare("
             SELECT ck.*, c.name as category_name 
             FROM cookies ck 
             LEFT JOIN cookie_categories c ON ck.category_id = c.id 
-            WHERE ck.id = ? AND ck.deleted_at IS NULL 
+            WHERE ck.id = ? AND ck.deleted_at IS NULL" . ($hasCookieTenant ? " AND ck.tenant_id = ?" : "") . "
             LIMIT 1
         ");
-        $stmt->execute([$id]);
+        $stmt->execute($hasCookieTenant ? [$id, $tid] : [$id]);
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
-    public function createCookie($name, $domain, $categoryId, $provider, $partyType = 'first_party', $riskLevel = 'low', $purpose = null, $retention = 'Session', $status = 'awaiting_review') {
-        // Prevent duplicate cookie name + domain
-        $check = $this->pdo->prepare("SELECT id FROM cookies WHERE name = ? AND domain = ? AND deleted_at IS NULL LIMIT 1");
-        $check->execute([$name, $domain]);
+    public function createCookie($name, $domain, $categoryId, $provider, $partyType = 'first_party', $riskLevel = 'low', $purpose = null, $retention = 'Session', $status = 'awaiting_review', ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+
+        if ($categoryId) {
+            $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+            $chkCat = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE id = ?" . ($hasCatTenant ? " AND (tenant_id IS NULL OR tenant_id = ?)" : "") . " LIMIT 1");
+            $chkCat->execute($hasCatTenant ? [(int)$categoryId, $tid] : [(int)$categoryId]);
+            if (!$chkCat->fetchColumn()) {
+                throw new \Exception("Invalid or unauthorized cookie category.");
+            }
+        }
+
+        // Prevent duplicate cookie name + domain within tenant
+        $check = $this->pdo->prepare("SELECT id FROM cookies WHERE name = ? AND domain = ? AND deleted_at IS NULL" . ($hasCookieTenant ? " AND tenant_id = ?" : "") . " LIMIT 1");
+        $check->execute($hasCookieTenant ? [$name, $domain, $tid] : [$name, $domain]);
         if ($check->fetchColumn()) {
             throw new \Exception("A cookie with name '{$name}' on domain '{$domain}' already exists.");
         }
 
-        $stmt = $this->pdo->prepare("
-            INSERT INTO cookies (name, domain, category_id, provider, party_type, risk_level, purpose, retention, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ");
-        $stmt->execute([$name, $domain, $categoryId ?: null, $provider ?: $domain, $partyType, $riskLevel, $purpose, $retention ?: 'Session', $status]);
+        if ($hasCookieTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO cookies (tenant_id, name, domain, category_id, provider, party_type, risk_level, purpose, retention, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->execute([$tid, $name, $domain, $categoryId ?: null, $provider ?: $domain, $partyType, $riskLevel, $purpose, $retention ?: 'Session', $status]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO cookies (name, domain, category_id, provider, party_type, risk_level, purpose, retention, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->execute([$name, $domain, $categoryId ?: null, $provider ?: $domain, $partyType, $riskLevel, $purpose, $retention ?: 'Session', $status]);
+        }
         return $this->pdo->lastInsertId();
     }
 
-    public function updateCookie($id, $name, $domain, $categoryId, $provider, $partyType, $riskLevel, $purpose, $retention, $status) {
-        $check = $this->pdo->prepare("SELECT id FROM cookies WHERE name = ? AND domain = ? AND id != ? AND deleted_at IS NULL LIMIT 1");
-        $check->execute([$name, $domain, $id]);
+    public function updateCookie($id, $name, $domain, $categoryId, $provider, $partyType, $riskLevel, $purpose, $retention, $status, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+
+        if ($categoryId) {
+            $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+            $chkCat = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE id = ?" . ($hasCatTenant ? " AND (tenant_id IS NULL OR tenant_id = ?)" : "") . " LIMIT 1");
+            $chkCat->execute($hasCatTenant ? [(int)$categoryId, $tid] : [(int)$categoryId]);
+            if (!$chkCat->fetchColumn()) {
+                throw new \Exception("Invalid or unauthorized cookie category.");
+            }
+        }
+
+        $check = $this->pdo->prepare("SELECT id FROM cookies WHERE name = ? AND domain = ? AND id != ? AND deleted_at IS NULL" . ($hasCookieTenant ? " AND tenant_id = ?" : "") . " LIMIT 1");
+        $check->execute($hasCookieTenant ? [$name, $domain, $id, $tid] : [$name, $domain, $id]);
         if ($check->fetchColumn()) {
             throw new \Exception("Another cookie with name '{$name}' on domain '{$domain}' already exists.");
         }
@@ -250,89 +317,173 @@ class CookieGovernance {
         $stmt = $this->pdo->prepare("
             UPDATE cookies 
             SET name = ?, domain = ?, category_id = ?, provider = ?, party_type = ?, risk_level = ?, purpose = ?, retention = ?, status = ?, updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL" . ($hasCookieTenant ? " AND tenant_id = ?" : "") . "
         ");
-        return $stmt->execute([$name, $domain, $categoryId ?: null, $provider, $partyType, $riskLevel, $purpose, $retention, $status, $id]);
+        return $stmt->execute($hasCookieTenant
+            ? [$name, $domain, $categoryId ?: null, $provider, $partyType, $riskLevel, $purpose, $retention, $status, $id, $tid]
+            : [$name, $domain, $categoryId ?: null, $provider, $partyType, $riskLevel, $purpose, $retention, $status, $id]);
     }
 
-    public function deleteCookie($id) {
-        $stmt = $this->pdo->prepare("UPDATE cookies SET deleted_at = NOW() WHERE id = ?");
-        return $stmt->execute([$id]);
+    public function deleteCookie($id, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+        $stmt = $this->pdo->prepare("UPDATE cookies SET deleted_at = NOW() WHERE id = ?" . ($hasCookieTenant ? " AND tenant_id = ?" : ""));
+        return $stmt->execute($hasCookieTenant ? [$id, $tid] : [$id]);
     }
 
-    // 3. Cookie Categories CRUD & Reassignment
-    public function getCategories() {
+    // 3. Cookie Categories CRUD & Reassignment (Hybrid: tenant_id IS NULL = system baseline 1..5)
+    public function getCategories(?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+        $params = [];
         $sql = "
             SELECT c.*, COUNT(ck.id) as cookie_count
             FROM cookie_categories c
-            LEFT JOIN cookies ck ON ck.category_id = c.id AND ck.deleted_at IS NULL
+            LEFT JOIN cookies ck ON ck.category_id = c.id AND ck.deleted_at IS NULL" . ($hasCookieTenant ? " AND ck.tenant_id = ?" : "") . "
+            " . ($hasCatTenant ? "WHERE (c.tenant_id IS NULL OR c.tenant_id = ?)" : "") . "
             GROUP BY c.id
             ORDER BY c.id ASC
         ";
-        return $this->pdo->query($sql)->fetchAll(\PDO::FETCH_ASSOC);
+        if ($hasCookieTenant) $params[] = $tid;
+        if ($hasCatTenant) $params[] = $tid;
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
-    public function createCategory($name, $description = null, $isNecessary = 0) {
+    public function createCategory($name, $description = null, $isNecessary = 0, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
         $slug = strtolower(trim(preg_replace('/[^A-Za-z0-9-]+/', '-', $name)));
-        $check = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE name = ? OR slug = ? LIMIT 1");
-        $check->execute([$name, $slug]);
+
+        $check = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE (name = ? OR slug = ?)" . ($hasCatTenant ? " AND (tenant_id IS NULL OR tenant_id = ?)" : "") . " LIMIT 1");
+        $check->execute($hasCatTenant ? [$name, $slug, $tid] : [$name, $slug]);
         if ($check->fetchColumn()) {
             throw new \Exception("Category '{$name}' already exists.");
         }
 
-        $stmt = $this->pdo->prepare("INSERT INTO cookie_categories (name, slug, description, is_necessary) VALUES (?, ?, ?, ?)");
-        $stmt->execute([$name, $slug, $description, $isNecessary ? 1 : 0]);
+        if ($hasCatTenant) {
+            $stmt = $this->pdo->prepare("INSERT INTO cookie_categories (tenant_id, name, slug, description, is_necessary) VALUES (?, ?, ?, ?, ?)");
+            $stmt->execute([$tid, $name, $slug, $description, $isNecessary ? 1 : 0]);
+        } else {
+            $stmt = $this->pdo->prepare("INSERT INTO cookie_categories (name, slug, description, is_necessary) VALUES (?, ?, ?, ?)");
+            $stmt->execute([$name, $slug, $description, $isNecessary ? 1 : 0]);
+        }
         return $this->pdo->lastInsertId();
     }
 
-    public function updateCategory($id, $name, $description = null, $isNecessary = 0) {
+    public function updateCategory($id, $name, $description = null, $isNecessary = 0, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+
+        if ($hasCatTenant) {
+            $chkOwner = $this->pdo->prepare("SELECT tenant_id FROM cookie_categories WHERE id = ? LIMIT 1");
+            $chkOwner->execute([$id]);
+            $row = $chkOwner->fetch(\PDO::FETCH_ASSOC);
+            if (!$row) {
+                throw new \Exception("Cookie category not found.");
+            }
+            if ($row['tenant_id'] === null) {
+                throw new \Exception("System baseline cookie categories cannot be modified.");
+            }
+            if ((int)$row['tenant_id'] !== $tid) {
+                throw new \Exception("Access denied for this cookie category.");
+            }
+        }
+
         $slug = strtolower(trim(preg_replace('/[^A-Za-z0-9-]+/', '-', $name)));
-        $check = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE (name = ? OR slug = ?) AND id != ? LIMIT 1");
-        $check->execute([$name, $slug, $id]);
+        $check = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE (name = ? OR slug = ?) AND id != ?" . ($hasCatTenant ? " AND (tenant_id IS NULL OR tenant_id = ?)" : "") . " LIMIT 1");
+        $check->execute($hasCatTenant ? [$name, $slug, $id, $tid] : [$name, $slug, $id]);
         if ($check->fetchColumn()) {
             throw new \Exception("Category '{$name}' already exists.");
         }
 
-        $stmt = $this->pdo->prepare("UPDATE cookie_categories SET name = ?, slug = ?, description = ?, is_necessary = ? WHERE id = ?");
-        return $stmt->execute([$name, $slug, $description, $isNecessary ? 1 : 0, $id]);
+        $stmt = $this->pdo->prepare("UPDATE cookie_categories SET name = ?, slug = ?, description = ?, is_necessary = ? WHERE id = ?" . ($hasCatTenant ? " AND tenant_id = ?" : ""));
+        return $stmt->execute($hasCatTenant ? [$name, $slug, $description, $isNecessary ? 1 : 0, $id, $tid] : [$name, $slug, $description, $isNecessary ? 1 : 0, $id]);
     }
 
-    public function deleteCategory($id) {
-        // Reassign existing cookies to Unclassified (id = 5) before deleting
+    public function deleteCategory($id, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+
+        if ($hasCatTenant) {
+            $chkOwner = $this->pdo->prepare("SELECT tenant_id, is_necessary FROM cookie_categories WHERE id = ? LIMIT 1");
+            $chkOwner->execute([$id]);
+            $row = $chkOwner->fetch(\PDO::FETCH_ASSOC);
+            if (!$row) {
+                throw new \Exception("Cookie category not found.");
+            }
+            if ($row['tenant_id'] === null) {
+                throw new \Exception("System baseline cookie categories cannot be deleted.");
+            }
+            if ((int)$row['tenant_id'] !== $tid) {
+                throw new \Exception("Access denied for this cookie category.");
+            }
+        }
+
+        // Reassign existing tenant cookies to Unclassified (id = 5) before deleting
         $unclassified = $this->pdo->query("SELECT id FROM cookie_categories WHERE name = 'Unclassified' LIMIT 1")->fetchColumn();
         $unclassifiedId = $unclassified ?: 5;
 
-        $reassign = $this->pdo->prepare("UPDATE cookies SET category_id = ? WHERE category_id = ?");
-        $reassign->execute([$unclassifiedId, $id]);
+        $reassign = $this->pdo->prepare("UPDATE cookies SET category_id = ? WHERE category_id = ?" . ($hasCookieTenant ? " AND tenant_id = ?" : ""));
+        $reassign->execute($hasCookieTenant ? [$unclassifiedId, $id, $tid] : [$unclassifiedId, $id]);
 
-        $stmt = $this->pdo->prepare("DELETE FROM cookie_categories WHERE id = ? AND is_necessary = 0");
-        return $stmt->execute([$id]);
+        $stmt = $this->pdo->prepare("DELETE FROM cookie_categories WHERE id = ? AND is_necessary = 0" . ($hasCatTenant ? " AND tenant_id = ?" : ""));
+        return $stmt->execute($hasCatTenant ? [$id, $tid] : [$id]);
     }
 
-    public function reassignCookiesCategory($cookieIds, $targetCategoryId) {
+    public function reassignCookiesCategory($cookieIds, $targetCategoryId, ?int $tenantId = null) {
         if (empty($cookieIds)) return false;
-        $inQuery = implode(',', array_map('intval', (array)$cookieIds));
-        $stmt = $this->pdo->prepare("UPDATE cookies SET category_id = ?, updated_at = NOW() WHERE id IN ($inQuery) AND deleted_at IS NULL");
-        return $stmt->execute([$targetCategoryId]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasCookieTenant = SchemaHelper::hasColumn($this->pdo, 'cookies', 'tenant_id');
+        $hasCatTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_categories', 'tenant_id');
+
+        $chkCat = $this->pdo->prepare("SELECT id FROM cookie_categories WHERE id = ?" . ($hasCatTenant ? " AND (tenant_id IS NULL OR tenant_id = ?)" : "") . " LIMIT 1");
+        $chkCat->execute($hasCatTenant ? [(int)$targetCategoryId, $tid] : [(int)$targetCategoryId]);
+        if (!$chkCat->fetchColumn()) {
+            throw new \Exception("Target cookie category not found for active tenant.");
+        }
+
+        $ids = array_values(array_filter(array_map('intval', (array)$cookieIds), static fn($v) => $v > 0));
+        if (empty($ids)) return false;
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $params = array_merge([(int)$targetCategoryId], $ids);
+        if ($hasCookieTenant) {
+            $params[] = $tid;
+        }
+        $stmt = $this->pdo->prepare("UPDATE cookies SET category_id = ?, updated_at = NOW() WHERE id IN ({$placeholders}) AND deleted_at IS NULL" . ($hasCookieTenant ? " AND tenant_id = ?" : ""));
+        return $stmt->execute($params);
     }
 
     // 4. Scanner Simulation & State Machine
-    public function getLatestScan($domain = 'privacyhq.com') {
-        $stmt = $this->pdo->prepare("SELECT * FROM cookie_scans WHERE domain = ? ORDER BY id DESC LIMIT 1");
-        $stmt->execute([$domain]);
+    public function getLatestScan($domain = 'privacyhq.com', ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasScanTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_scans', 'tenant_id');
+        $stmt = $this->pdo->prepare("SELECT * FROM cookie_scans WHERE domain = ?" . ($hasScanTenant ? " AND tenant_id = ?" : "") . " ORDER BY id DESC LIMIT 1");
+        $stmt->execute($hasScanTenant ? [$domain, $tid] : [$domain]);
         $scan = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         if (!$scan) {
-            $stmtInit = $this->pdo->prepare("INSERT INTO cookie_scans (domain, status, progress_percentage, pages_scanned, cookies_found, time_taken_seconds, last_scan_at, next_scan_at) VALUES (?, 'completed', 100, 48, 7, 12, NOW(), NOW() + INTERVAL 7 DAY)");
-            $stmtInit->execute([$domain]);
-            $stmt->execute([$domain]);
+            if ($hasScanTenant) {
+                $stmtInit = $this->pdo->prepare("INSERT INTO cookie_scans (tenant_id, domain, status, progress_percentage, pages_scanned, cookies_found, time_taken_seconds, last_scan_at, next_scan_at) VALUES (?, ?, 'completed', 100, 48, 7, 12, NOW(), NOW() + INTERVAL 7 DAY)");
+                $stmtInit->execute([$tid, $domain]);
+                $stmt->execute([$domain, $tid]);
+            } else {
+                $stmtInit = $this->pdo->prepare("INSERT INTO cookie_scans (domain, status, progress_percentage, pages_scanned, cookies_found, time_taken_seconds, last_scan_at, next_scan_at) VALUES (?, 'completed', 100, 48, 7, 12, NOW(), NOW() + INTERVAL 7 DAY)");
+                $stmtInit->execute([$domain]);
+                $stmt->execute([$domain]);
+            }
             $scan = $stmt->fetch(\PDO::FETCH_ASSOC);
         }
 
         return $scan;
     }
 
-    public function updateScanStatus($scanId, $status, $progress = null, $pagesScanned = null, $cookiesFound = null, $timeTaken = null) {
+    public function updateScanStatus($scanId, $status, $progress = null, $pagesScanned = null, $cookiesFound = null, $timeTaken = null, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasScanTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_scans', 'tenant_id');
         $fields = ["status = ?"];
         $params = [$status];
 
@@ -359,32 +510,66 @@ class CookieGovernance {
 
         $fields[] = "updated_at = NOW()";
         $params[] = $scanId;
+        if ($hasScanTenant) {
+            $params[] = $tid;
+        }
 
-        $sql = "UPDATE cookie_scans SET " . implode(", ", $fields) . " WHERE id = ?";
+        $sql = "UPDATE cookie_scans SET " . implode(", ", $fields) . " WHERE id = ?" . ($hasScanTenant ? " AND tenant_id = ?" : "");
         $stmt = $this->pdo->prepare($sql);
         return $stmt->execute($params);
     }
 
     // 5. Consent Banner Config & Consent Logs
-    public function getBannerConfig($domain = 'privacyhq.com') {
-        $stmt = $this->pdo->prepare("SELECT * FROM cookie_banner_configs WHERE domain = ? LIMIT 1");
-        $stmt->execute([$domain]);
+    public function getBannerConfig($domain = 'privacyhq.com', ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasBannerTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_banner_configs', 'tenant_id');
+        $stmt = $this->pdo->prepare("SELECT * FROM cookie_banner_configs WHERE domain = ?" . ($hasBannerTenant ? " AND tenant_id = ?" : "") . " LIMIT 1");
+        $stmt->execute($hasBannerTenant ? [$domain, $tid] : [$domain]);
         $cfg = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         if (!$cfg) {
-            $this->pdo->prepare("
-                INSERT INTO cookie_banner_configs (domain, banner_title, banner_text, position, theme, primary_color, background_color, text_color, privacy_policy_url, cookie_policy_url, is_active)
-                VALUES (?, 'We Value Your Privacy', 'We use cookies to enhance your browsing experience, serve personalized content, and analyze our web traffic. By clicking Accept All, you consent to our use of cookies.', 'bottom', 'light', '#4F46E5', '#FFFFFF', '#1F2937', '/privacy-policy.php', '/cookie-policy.php', 1)
-            ")->execute([$domain]);
-
-            $stmt->execute([$domain]);
+            if ($hasBannerTenant) {
+                $this->pdo->prepare("
+                    INSERT INTO cookie_banner_configs (tenant_id, domain, banner_title, banner_text, position, theme, primary_color, background_color, text_color, privacy_policy_url, cookie_policy_url, is_active)
+                    VALUES (?, ?, 'We Value Your Privacy', 'We use cookies to enhance your browsing experience, serve personalized content, and analyze our web traffic. By clicking Accept All, you consent to our use of cookies.', 'bottom', 'light', '#4F46E5', '#FFFFFF', '#1F2937', '/privacy-policy.php', '/cookie-policy.php', 1)
+                ")->execute([$tid, $domain]);
+                $stmt->execute([$domain, $tid]);
+            } else {
+                $this->pdo->prepare("
+                    INSERT INTO cookie_banner_configs (domain, banner_title, banner_text, position, theme, primary_color, background_color, text_color, privacy_policy_url, cookie_policy_url, is_active)
+                    VALUES (?, 'We Value Your Privacy', 'We use cookies to enhance your browsing experience, serve personalized content, and analyze our web traffic. By clicking Accept All, you consent to our use of cookies.', 'bottom', 'light', '#4F46E5', '#FFFFFF', '#1F2937', '/privacy-policy.php', '/cookie-policy.php', 1)
+                ")->execute([$domain]);
+                $stmt->execute([$domain]);
+            }
             $cfg = $stmt->fetch(\PDO::FETCH_ASSOC);
         }
 
         return $cfg;
     }
 
-    public function updateBannerConfig($domain, $title, $text, $position, $theme, $primaryColor, $bgColor, $textColor, $privacyUrl, $cookieUrl, $isActive = 1) {
+    public function updateBannerConfig($domain, $title, $text, $position, $theme, $primaryColor, $bgColor, $textColor, $privacyUrl, $cookieUrl, $isActive = 1, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasBannerTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_banner_configs', 'tenant_id');
+        if ($hasBannerTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO cookie_banner_configs (tenant_id, domain, banner_title, banner_text, position, theme, primary_color, background_color, text_color, privacy_policy_url, cookie_policy_url, is_active, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                ON DUPLICATE KEY UPDATE
+                    banner_title = VALUES(banner_title),
+                    banner_text = VALUES(banner_text),
+                    position = VALUES(position),
+                    theme = VALUES(theme),
+                    primary_color = VALUES(primary_color),
+                    background_color = VALUES(background_color),
+                    text_color = VALUES(text_color),
+                    privacy_policy_url = VALUES(privacy_policy_url),
+                    cookie_policy_url = VALUES(cookie_policy_url),
+                    is_active = VALUES(is_active),
+                    updated_at = NOW()
+            ");
+            return $stmt->execute([$tid, $domain, $title, $text, $position, $theme, $primaryColor, $bgColor, $textColor, $privacyUrl, $cookieUrl, $isActive ? 1 : 0]);
+        }
+
         $stmt = $this->pdo->prepare("
             INSERT INTO cookie_banner_configs (domain, banner_title, banner_text, position, theme, primary_color, background_color, text_color, privacy_policy_url, cookie_policy_url, is_active, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
@@ -404,8 +589,17 @@ class CookieGovernance {
         return $stmt->execute([$domain, $title, $text, $position, $theme, $primaryColor, $bgColor, $textColor, $privacyUrl, $cookieUrl, $isActive ? 1 : 0]);
     }
 
-    public function logConsent($userId, $ipAddress, $userAgent, $consentChoice, $categoriesAccepted = []) {
+    public function logConsent($userId, $ipAddress, $userAgent, $consentChoice, $categoriesAccepted = [], ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasLogTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_consent_logs', 'tenant_id');
         $catsJson = is_array($categoriesAccepted) ? json_encode($categoriesAccepted) : $categoriesAccepted;
+        if ($hasLogTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO cookie_consent_logs (tenant_id, user_id, ip_address, user_agent, consent_choice, categories_accepted, consent_version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'v1.0', NOW())
+            ");
+            return $stmt->execute([$tid, $userId ?: null, $ipAddress, $userAgent, $consentChoice, $catsJson]);
+        }
         $stmt = $this->pdo->prepare("
             INSERT INTO cookie_consent_logs (user_id, ip_address, user_agent, consent_choice, categories_accepted, consent_version, created_at)
             VALUES (?, ?, ?, ?, ?, 'v1.0', NOW())
@@ -413,9 +607,22 @@ class CookieGovernance {
         return $stmt->execute([$userId ?: null, $ipAddress, $userAgent, $consentChoice, $catsJson]);
     }
 
-    public function getConsentLogs($userId = null, $limit = 20) {
-        $where = $userId ? "WHERE user_id = " . (int)$userId : "";
-        $sql = "SELECT * FROM cookie_consent_logs $where ORDER BY id DESC LIMIT " . (int)$limit;
-        return $this->pdo->query($sql)->fetchAll(\PDO::FETCH_ASSOC);
+    public function getConsentLogs($userId = null, $limit = 20, ?int $tenantId = null) {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasLogTenant = SchemaHelper::hasColumn($this->pdo, 'cookie_consent_logs', 'tenant_id');
+        $where = [];
+        $params = [];
+        if ($hasLogTenant) {
+            $where[] = "tenant_id = ?";
+            $params[] = $tid;
+        }
+        if ($userId) {
+            $where[] = "user_id = ?";
+            $params[] = (int)$userId;
+        }
+        $whereSql = !empty($where) ? ("WHERE " . implode(" AND ", $where)) : "";
+        $stmt = $this->pdo->prepare("SELECT * FROM cookie_consent_logs {$whereSql} ORDER BY id DESC LIMIT " . (int)$limit);
+        $stmt->execute($params);
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 }

@@ -3,6 +3,10 @@
 
 namespace Backend\Services;
 
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class IncidentService
 {
     private $pdo;
@@ -14,34 +18,36 @@ class IncidentService
         $this->incidentModel = $incidentModel;
     }
 
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        return $this->incidentModel->getDashboardMetrics();
+        return $this->incidentModel->getDashboardMetrics(TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function getList($search, $statusFilter, $severityFilter, $typeFilter = null, $assignedTo = null, $page = 1, $pageSize = 10)
+    public function getList($search, $statusFilter, $severityFilter, $typeFilter = null, $assignedTo = null, $page = 1, $pageSize = 10, ?int $tenantId = null)
     {
         $offset = ($page - 1) * $pageSize;
-        return $this->incidentModel->getList($search, $statusFilter, $severityFilter, $typeFilter, $assignedTo, $pageSize, $offset);
+        return $this->incidentModel->getList($search, $statusFilter, $severityFilter, $typeFilter, $assignedTo, $pageSize, $offset, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
         if (empty($id)) {
             throw new \Exception("Valid Incident ID is required.");
         }
-        $incident = $this->incidentModel->findById($id);
+        $incident = $this->incidentModel->findById($id, TenantContext::getCurrentTenantId($tenantId));
         if (!$incident) {
             throw new \Exception("Incident not found.");
         }
         return $incident;
     }
 
-    public function create($summary, $description, $incidentType, $severity, $priority, $impactedRecords, $affectedSystem, $dueDate, $assignedTo, $assignedTeam, $userId)
+    public function create($summary, $description, $incidentType, $severity, $priority, $impactedRecords, $affectedSystem, $dueDate, $assignedTo, $assignedTeam, $userId, ?int $tenantId = null)
     {
         if (empty($summary)) {
             throw new \Exception("Incident summary is required.");
         }
+
+        $tid = TenantContext::getCurrentTenantId($tenantId);
 
         try {
             $this->pdo->beginTransaction();
@@ -57,7 +63,8 @@ class IncidentService
                 $dueDate,
                 $assignedTo,
                 $assignedTeam ?: 'Response Team',
-                $userId
+                $userId,
+                $tid
             );
 
             if (function_exists('log_audit_event')) {
@@ -77,11 +84,12 @@ class IncidentService
             // Workflow dispatch
             if (class_exists('\Backend\Services\WorkflowService')) {
                 \Backend\Services\WorkflowService::dispatch('incident.created', [
+                    'tenant_id' => $tid,
                     'module' => 'Incident Management',
                     'record_id' => $id,
                     'summary' => $summary,
                     'priority' => $priority ?: 'Medium',
-                    'assigned_to' => $assignedTo ?: 1,
+                    'assigned_to' => $assignedTo ?: $userId,
                     'created_by' => $userId
                 ]);
             }
@@ -95,9 +103,10 @@ class IncidentService
         }
     }
 
-    public function update($id, $summary, $description, $incidentType, $severity, $priority, $impactedRecords, $affectedSystem, $dueDate, $status, $userId)
+    public function update($id, $summary, $description, $incidentType, $severity, $priority, $impactedRecords, $affectedSystem, $dueDate, $status, $userId, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
@@ -113,7 +122,8 @@ class IncidentService
                 $affectedSystem ?: 'Core System',
                 $dueDate,
                 $status ?: 'Open',
-                $userId
+                $userId,
+                $tid
             );
 
             if (function_exists('log_audit_event')) {
@@ -138,14 +148,15 @@ class IncidentService
         }
     }
 
-    public function delete($id, $userId)
+    public function delete($id, $userId, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->incidentModel->delete($id, $userId);
+            $success = $this->incidentModel->delete($id, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -169,14 +180,15 @@ class IncidentService
         }
     }
 
-    public function assign($id, $assignedTo, $assignedTeam, $dueDate, $userId)
+    public function assign($id, $assignedTo, $assignedTeam, $dueDate, $userId, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->incidentModel->assign($id, $assignedTo, $assignedTeam, $dueDate, $userId);
+            $success = $this->incidentModel->assign($id, $assignedTo, $assignedTeam, $dueDate, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -200,14 +212,15 @@ class IncidentService
         }
     }
 
-    public function updateRemediation($id, $containment, $remediation, $rootCause, $preventiveActions, $userId)
+    public function updateRemediation($id, $containment, $remediation, $rootCause, $preventiveActions, $userId, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->incidentModel->updateRemediation($id, $containment, $remediation, $rootCause, $preventiveActions, $userId);
+            $success = $this->incidentModel->updateRemediation($id, $containment, $remediation, $rootCause, $preventiveActions, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -231,14 +244,15 @@ class IncidentService
         }
     }
 
-    public function updateEscalation($id, $isEscalated, $dpoNotified, $regulatoryStatus, $userId)
+    public function updateEscalation($id, $isEscalated, $dpoNotified, $regulatoryStatus, $userId, ?int $tenantId = null)
     {
-        $existing = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $existing = $this->findById($id, $tid);
 
         try {
             $this->pdo->beginTransaction();
 
-            $success = $this->incidentModel->updateEscalation($id, $isEscalated, $dpoNotified, $regulatoryStatus, $userId);
+            $success = $this->incidentModel->updateEscalation($id, $isEscalated, $dpoNotified, $regulatoryStatus, $userId, $tid);
 
             if (function_exists('log_audit_event')) {
                 log_audit_event(
@@ -256,10 +270,11 @@ class IncidentService
 
             if ($isEscalated && class_exists('\Backend\Services\WorkflowService')) {
                 \Backend\Services\WorkflowService::dispatch('incident.escalated', [
+                    'tenant_id' => $tid,
                     'module' => 'Incident Management',
                     'record_id' => $id,
                     'summary' => $existing['summary'],
-                    'dpo_user_id' => 1
+                    'dpo_user_id' => $userId ?: 1
                 ]);
             }
 
@@ -272,17 +287,17 @@ class IncidentService
         }
     }
 
-    public function getTimeline($incidentId)
+    public function getTimeline($incidentId, ?int $tenantId = null)
     {
         if (empty($incidentId)) {
             throw new \Exception("Valid Incident ID is required.");
         }
-        return $this->incidentModel->getTimeline($incidentId);
+        return $this->incidentModel->getTimeline($incidentId, TenantContext::getCurrentTenantId($tenantId));
     }
 
-    public function exportReport($search = null, $status = null, $severity = null, $format = 'csv')
+    public function exportReport($search = null, $status = null, $severity = null, $format = 'csv', ?int $tenantId = null)
     {
-        $data = $this->incidentModel->getList($search, $status, $severity, null, null, 10000, 0);
+        $data = $this->incidentModel->getList($search, $status, $severity, null, null, 10000, 0, TenantContext::getCurrentTenantId($tenantId));
         $items = $data['items'];
 
         $filename = 'PrivacyHQ_Incident_Management_Report_' . date('Y-m-d');

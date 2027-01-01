@@ -22,39 +22,63 @@ $policy_score = 0;
 $assessment_score = 0;
 $vendor_score = 0;
 
-if (isset($conn) && !$conn->connect_error) {
+require_once __DIR__ . '/../backend/core/SchemaHelper.php';
+require_once __DIR__ . '/../backend/core/TenantContext.php';
+
+$tenantId = \Backend\Core\TenantContext::getCurrentTenantId();
+$recent_activities = [];
+
+if (isset($pdo) && $pdo instanceof PDO) {
+    $vendorHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'vendors', 'tenant_id');
+    $incHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'incidents', 'tenant_id');
+    $assHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'privacy_assessments', 'tenant_id');
+    $vaHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'vendor_assessments', 'tenant_id');
+    $polHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'privacy_policies', 'tenant_id');
+    $auditHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'audit_logs', 'tenant_id');
+
     // 1. Get total vendors
-    $res = $conn->query("SELECT COUNT(*) AS total FROM vendors WHERE deleted_at IS NULL");
-    if ($res) {
-        $vendor_count = (int)$res->fetch_assoc()['total'];
-    }
+    $sql = "SELECT COUNT(*) FROM vendors WHERE deleted_at IS NULL" . ($vendorHasTenant ? " AND tenant_id = ?" : "");
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($vendorHasTenant ? [$tenantId] : []);
+    $vendor_count = (int)$stmt->fetchColumn();
 
     // 2. Get active incidents
-    $res = $conn->query("SELECT COUNT(*) AS total FROM incidents WHERE status != 'Resolved' AND deleted_at IS NULL");
-    if ($res) {
-        $incident_count = (int)$res->fetch_assoc()['total'];
-    }
+    $sql = "SELECT COUNT(*) FROM incidents WHERE status != 'Resolved' AND deleted_at IS NULL" . ($incHasTenant ? " AND tenant_id = ?" : "");
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($incHasTenant ? [$tenantId] : []);
+    $incident_count = (int)$stmt->fetchColumn();
 
     $role_id = (int)($_SESSION['role_id'] ?? 0);
     $user_id = (int)($_SESSION['user_id'] ?? 0);
-    $assessment_auth_filter = ($role_id === 1 || $role_id === 2) ? "" : " AND pa.assigned_to = " . $user_id;
-
-    // 3. Get total assessments
-    $res = $conn->query("SELECT COUNT(*) AS total FROM privacy_assessments pa WHERE pa.deleted_at IS NULL" . $assessment_auth_filter);
-    if ($res) {
-        $assessment_count = (int)$res->fetch_assoc()['total'];
+    $assWhere = "pa.deleted_at IS NULL";
+    $assParams = [];
+    if ($assHasTenant) {
+        $assWhere .= " AND pa.tenant_id = ?";
+        $assParams[] = $tenantId;
+    }
+    if ($role_id !== 1 && $role_id !== 2) {
+        $assWhere .= " AND pa.assigned_to = ?";
+        $assParams[] = $user_id;
     }
 
+    // 3. Get total assessments
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM privacy_assessments pa WHERE {$assWhere}");
+    $stmt->execute($assParams);
+    $assessment_count = (int)$stmt->fetchColumn();
+
     // 4. Vendor Risk Level Calculation
-    $res = $conn->query("SELECT status, risk_score FROM vendor_assessments");
-    if ($res && $res->num_rows > 0) {
+    $sql = "SELECT status, risk_score FROM vendor_assessments" . ($vaHasTenant ? " WHERE tenant_id = ?" : "");
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($vaHasTenant ? [$tenantId] : []);
+    $vaRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!empty($vaRows)) {
         $has_critical = false;
         $has_audit = false;
-        while ($r = $res->fetch_assoc()) {
-            if ($r['status'] === 'Critical Review' || (int)$r['risk_score'] >= 70) {
+        foreach ($vaRows as $r) {
+            if (($r['status'] ?? '') === 'Critical Review' || (int)($r['risk_score'] ?? 0) >= 70) {
                 $has_critical = true;
             }
-            if ($r['status'] === 'Under Audit' || (int)$r['risk_score'] >= 40) {
+            if (($r['status'] ?? '') === 'Under Audit' || (int)($r['risk_score'] ?? 0) >= 40) {
                 $has_audit = true;
             }
         }
@@ -72,48 +96,46 @@ if (isset($conn) && !$conn->connect_error) {
 
     // 5. Compliance Scores Calculation
     // Policies
-    $total_policies = 0;
-    $active_policies = 0;
-    $res = $conn->query("SELECT COUNT(*) AS total FROM privacy_policies");
-    if ($res) {
-        $total_policies = (int)$res->fetch_assoc()['total'];
-    }
-    $res = $conn->query("SELECT COUNT(*) AS total FROM privacy_policies WHERE LOWER(status) = 'active'");
-    if ($res) {
-        $active_policies = (int)$res->fetch_assoc()['total'];
-    }
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM privacy_policies" . ($polHasTenant ? " WHERE tenant_id = ?" : ""));
+    $stmt->execute($polHasTenant ? [$tenantId] : []);
+    $total_policies = (int)$stmt->fetchColumn();
+
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM privacy_policies WHERE LOWER(status) = 'active'" . ($polHasTenant ? " AND tenant_id = ?" : ""));
+    $stmt->execute($polHasTenant ? [$tenantId] : []);
+    $active_policies = (int)$stmt->fetchColumn();
     $policy_score = ($total_policies > 0) ? ($active_policies / $total_policies) * 100 : 0;
 
     // Assessments
-    $total_assessments = 0;
-    $completed_assessments = 0;
-    $res = $conn->query("SELECT COUNT(*) AS total FROM privacy_assessments pa WHERE pa.deleted_at IS NULL" . $assessment_auth_filter);
-    if ($res) {
-        $total_assessments = (int)$res->fetch_assoc()['total'];
-    }
-    $res = $conn->query("
-        SELECT COUNT(*) AS total 
+    $total_assessments = $assessment_count;
+    $stmt = $pdo->prepare("
+        SELECT COUNT(*) 
         FROM privacy_assessments pa 
         INNER JOIN assessment_statuses s ON pa.status_id = s.id 
-        WHERE LOWER(s.status_name) = 'completed' AND pa.deleted_at IS NULL" . $assessment_auth_filter . "
+        WHERE LOWER(s.status_name) = 'completed' AND {$assWhere}
     ");
-    if ($res) {
-        $completed_assessments = (int)$res->fetch_assoc()['total'];
-    }
+    $stmt->execute($assParams);
+    $completed_assessments = (int)$stmt->fetchColumn();
     $assessment_score = ($total_assessments > 0) ? ($completed_assessments / $total_assessments) * 100 : 0;
 
     // Vendor Compliance
-    $total_vendor_assessments = 0;
+    $total_vendor_assessments = count($vaRows);
     $compliant_vendors = 0;
-    $res = $conn->query("SELECT COUNT(*) AS total FROM vendor_assessments");
-    if ($res) {
-        $total_vendor_assessments = (int)$res->fetch_assoc()['total'];
-    }
-    $res = $conn->query("SELECT COUNT(*) AS total FROM vendor_assessments WHERE status = 'Compliant'");
-    if ($res) {
-        $compliant_vendors = (int)$res->fetch_assoc()['total'];
+    foreach ($vaRows as $r) {
+        if (($r['status'] ?? '') === 'Compliant') {
+            $compliant_vendors++;
+        }
     }
     $vendor_score = ($total_vendor_assessments > 0) ? ($compliant_vendors / $total_vendor_assessments) * 100 : 0;
+
+    // Dynamic Audit Logs (Recent Activities)
+    $stmt = $pdo->prepare("
+        SELECT module, action, created_at 
+        FROM audit_logs" . ($auditHasTenant ? " WHERE tenant_id = ?" : "") . "
+        ORDER BY created_at DESC 
+        LIMIT 5
+    ");
+    $stmt->execute($auditHasTenant ? [$tenantId] : []);
+    $recent_activities = $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
 // Final Dashboard Scores
@@ -123,23 +145,6 @@ $dpdp_score = round(($policy_score + $vendor_score) / 2);
 // Calculate gauge stroke dash offsets (circumference = 251.2)
 $privacy_offset = round(251.2 * (1 - ($privacy_score / 100)), 2);
 $dpdp_offset = round(251.2 * (1 - ($dpdp_score / 100)), 2);
-
-// START NEW CODE - Dynamic Audit Logs (Recent Activities)
-$recent_activities = [];
-if (isset($conn) && !$conn->connect_error) {
-    $res = $conn->query("
-        SELECT module, action, created_at 
-        FROM audit_logs 
-        ORDER BY created_at DESC 
-        LIMIT 5
-    ");
-    if ($res) {
-        while ($row = $res->fetch_assoc()) {
-            $recent_activities[] = $row;
-        }
-    }
-}
-// END NEW CODE
 
 // START NEW CODE - Dynamic Analytics Chart Data
 $period_param = isset($_GET['period']) ? trim($_GET['period']) : '30d';
@@ -154,19 +159,25 @@ for ($i = 0; $i < 5; $i++) {
     $chart_labels[$i] = date('M d', strtotime("-$days_ago days"));
 }
 
-if (isset($conn) && !$conn->connect_error) {
+if (isset($pdo) && $pdo instanceof PDO) {
+    $drHasTenant = \Backend\Core\SchemaHelper::hasColumn($pdo, 'data_requests', 'tenant_id');
+    $drSql = "
+        SELECT COUNT(*) 
+        FROM data_requests 
+        WHERE deleted_at IS NULL
+          AND created_at >= DATE_SUB(NOW(), INTERVAL ? DAY)
+          AND created_at <= DATE_SUB(NOW(), INTERVAL ? DAY)
+    " . ($drHasTenant ? " AND tenant_id = ?" : "");
+    $drStmt = $pdo->prepare($drSql);
     for ($i = 0; $i < 5; $i++) {
-        $days_start = (4 - $i) * $step + $step;
-        $days_end = (4 - $i) * $step;
-        $res = $conn->query("
-            SELECT COUNT(*) AS total 
-            FROM data_requests 
-            WHERE created_at >= DATE_SUB(NOW(), INTERVAL $days_start DAY)
-              AND created_at <= DATE_SUB(NOW(), INTERVAL $days_end DAY)
-        ");
-        if ($res) {
-            $chart_buckets[$i] = (int)$res->fetch_assoc()['total'];
+        $days_start = (int)((4 - $i) * $step + $step);
+        $days_end = (int)((4 - $i) * $step);
+        $params = [$days_start, $days_end];
+        if ($drHasTenant) {
+            $params[] = $tenantId;
         }
+        $drStmt->execute($params);
+        $chart_buckets[$i] = (int)$drStmt->fetchColumn();
     }
 }
 

@@ -3,6 +3,12 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class Vendor
 {
     private $pdo;
@@ -12,38 +18,72 @@ class Vendor
         $this->pdo = $pdo;
     }
 
+    private function tenantClause(string $alias = '', ?int $tenantId = null): array
+    {
+        if (!SchemaHelper::hasColumn($this->pdo, 'vendors', 'tenant_id')) {
+            return ['', []];
+        }
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        return [" AND {$prefix}tenant_id = ?", [TenantContext::getCurrentTenantId($tenantId)]];
+    }
+
     /**
      * Create a new vendor
      */
-    public function create($name, $serviceType, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null)
+    public function create($name, $serviceType, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("
-            INSERT INTO vendors 
-                (name, service_type, contact_name, contact_email, dpa_status, risk_level, data_shared, status, next_assessment_date, contract_expiry, notes, created_at, updated_at) 
-            VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-        ");
-        $stmt->execute([
-            $name,
-            $serviceType,
-            $contactName,
-            $contactEmail,
-            $dpaStatus,
-            $riskLevel,
-            $dataShared,
-            $status,
-            $nextAssessmentDate ?: null,
-            $contractExpiry ?: null,
-            $notes
-        ]);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (SchemaHelper::hasColumn($this->pdo, 'vendors', 'tenant_id')) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO vendors 
+                    (tenant_id, name, service_type, contact_name, contact_email, dpa_status, risk_level, data_shared, status, next_assessment_date, contract_expiry, notes, created_at, updated_at) 
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+            $stmt->execute([
+                $tid,
+                $name,
+                $serviceType,
+                $contactName,
+                $contactEmail,
+                $dpaStatus,
+                $riskLevel,
+                $dataShared,
+                $status,
+                $nextAssessmentDate ?: null,
+                $contractExpiry ?: null,
+                $notes
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO vendors 
+                    (name, service_type, contact_name, contact_email, dpa_status, risk_level, data_shared, status, next_assessment_date, contract_expiry, notes, created_at, updated_at) 
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+            $stmt->execute([
+                $name,
+                $serviceType,
+                $contactName,
+                $contactEmail,
+                $dpaStatus,
+                $riskLevel,
+                $dataShared,
+                $status,
+                $nextAssessmentDate ?: null,
+                $contractExpiry ?: null,
+                $notes
+            ]);
+        }
         return $this->pdo->lastInsertId();
     }
 
     /**
      * Update existing vendor details
      */
-    public function update($id, $name, $serviceType, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null)
+    public function update($id, $name, $serviceType, $contactName = null, $contactEmail = null, $dpaStatus = 'Pending', $riskLevel = 'Low', $dataShared = null, $status = 'Active', $nextAssessmentDate = null, $contractExpiry = null, $notes = null, ?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('', $tenantId);
         $stmt = $this->pdo->prepare("
             UPDATE vendors 
             SET name = ?, 
@@ -58,9 +98,9 @@ class Vendor
                 contract_expiry = ?, 
                 notes = ?, 
                 updated_at = NOW() 
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
-        return $stmt->execute([
+        return $stmt->execute(array_merge([
             $name,
             $serviceType,
             $contactName,
@@ -72,24 +112,26 @@ class Vendor
             $nextAssessmentDate ?: null,
             $contractExpiry ?: null,
             $notes,
-            $id
-        ]);
+            (int)$id
+        ], $tParams));
     }
 
     /**
      * Soft delete vendor
      */
-    public function softDelete($id)
+    public function softDelete($id, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("UPDATE vendors SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL");
-        return $stmt->execute([$id]);
+        [$tClause, $tParams] = $this->tenantClause('', $tenantId);
+        $stmt = $this->pdo->prepare("UPDATE vendors SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL{$tClause}");
+        return $stmt->execute(array_merge([(int)$id], $tParams));
     }
 
     /**
      * Find vendor by ID
      */
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('v', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT v.*, 
                    v.name AS vendor_name, 
@@ -99,20 +141,21 @@ class Vendor
                    va.last_assessment_date
             FROM vendors v
             LEFT JOIN vendor_assessments va ON v.id = va.vendor_id
-            WHERE v.id = ? AND v.deleted_at IS NULL
+            WHERE v.id = ? AND v.deleted_at IS NULL{$tClause}
             LIMIT 1
         ");
-        $stmt->execute([$id]);
+        $stmt->execute(array_merge([(int)$id], $tParams));
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Find vendor by name (for duplicate validation)
      */
-    public function findByName($name, $excludeId = null)
+    public function findByName($name, $excludeId = null, ?int $tenantId = null)
     {
-        $sql = "SELECT id FROM vendors WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL";
-        $params = [trim($name)];
+        [$tClause, $tParams] = $this->tenantClause('', $tenantId);
+        $sql = "SELECT id FROM vendors WHERE LOWER(name) = LOWER(?) AND deleted_at IS NULL{$tClause}";
+        $params = array_merge([trim($name)], $tParams);
         if ($excludeId) {
             $sql .= " AND id != ?";
             $params[] = $excludeId;
@@ -125,10 +168,16 @@ class Vendor
     /**
      * Search, filter, and paginate vendor list
      */
-    public function getList($search = null, $categoryFilter = null, $riskFilter = null, $statusFilter = null, $limit = 10, $offset = 0)
+    public function getList($search = null, $categoryFilter = null, $riskFilter = null, $statusFilter = null, $limit = 10, $offset = 0, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $whereClauses = ["v.deleted_at IS NULL"];
         $params = [];
+
+        if (SchemaHelper::hasColumn($this->pdo, 'vendors', 'tenant_id')) {
+            $whereClauses[] = "v.tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(v.name LIKE ? OR v.service_type LIKE ? OR v.contact_name LIKE ? OR v.contact_email LIKE ? OR v.data_shared LIKE ?)";
@@ -191,8 +240,9 @@ class Vendor
     /**
      * Get Telemetry KPIs & Summary Statistics
      */
-    public function getKpis()
+    public function getKpis(?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('v', $tenantId);
         $kpiQuery = "
             SELECT 
                 COUNT(*) AS total,
@@ -205,9 +255,11 @@ class Vendor
                 SUM(IF(v.risk_level = 'Medium', 1, 0)) AS medium_risk,
                 SUM(IF(v.risk_level = 'Low', 1, 0)) AS low_risk
             FROM vendors v
-            WHERE v.deleted_at IS NULL
+            WHERE v.deleted_at IS NULL{$tClause}
         ";
-        $row = $this->pdo->query($kpiQuery)->fetch(\PDO::FETCH_ASSOC);
+        $stmt = $this->pdo->prepare($kpiQuery);
+        $stmt->execute($tParams);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         return [
             'total' => (int)($row['total'] ?? 0),

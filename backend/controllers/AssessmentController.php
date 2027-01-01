@@ -39,7 +39,8 @@ class AssessmentController extends BaseController
                 $reviewerId,
                 $priority,
                 $dueDate,
-                $this->getUserId()
+                $this->getUserId(),
+                $this->getTenantId()
             );
 
             ApiResponse::success('Assessment created and assigned successfully!', ['id' => $id]);
@@ -66,7 +67,7 @@ class AssessmentController extends BaseController
                 throw new \Exception("Invalid Assessment ID.");
             }
 
-            $this->assessmentService->updateAssessment($id, $title, $assignedTo, $reviewerId, $priority, $dueDate, $this->getUserId());
+            $this->assessmentService->updateAssessment($id, $title, $assignedTo, $reviewerId, $priority, $dueDate, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Assessment updated successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -85,7 +86,7 @@ class AssessmentController extends BaseController
                 throw new \Exception("Invalid Assessment ID.");
             }
 
-            $this->assessmentService->deleteAssessment($id, $this->getUserId());
+            $this->assessmentService->deleteAssessment($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Assessment deleted successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -105,7 +106,7 @@ class AssessmentController extends BaseController
             $userId = $_SESSION['user_id'] ?? 1;
             $roleId = $_SESSION['role_id'] ?? 1;
 
-            $data = $this->assessmentService->getAssessmentsForUser($userId, $roleId);
+            $data = $this->assessmentService->getAssessmentsForUser($userId, $roleId, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -130,7 +131,7 @@ class AssessmentController extends BaseController
             $userId = $_SESSION['user_id'] ?? 1;
             $roleId = $_SESSION['role_id'] ?? 1;
 
-            $data = $this->assessmentService->getAssessmentDetail($id, $userId, $roleId);
+            $data = $this->assessmentService->getAssessmentDetail($id, $userId, $roleId, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -160,7 +161,7 @@ class AssessmentController extends BaseController
             $userId = $_SESSION['user_id'] ?? 1;
             $roleId = $_SESSION['role_id'] ?? 1;
 
-            $this->assessmentService->saveResponses($id, $answers, $userId, $roleId);
+            $this->assessmentService->saveResponses($id, $answers, $userId, $roleId, $this->getTenantId());
             ApiResponse::success('Progress saved successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -185,7 +186,7 @@ class AssessmentController extends BaseController
             $userId = $_SESSION['user_id'] ?? 1;
             $roleId = $_SESSION['role_id'] ?? 1;
 
-            $this->assessmentService->submitAssessment($id, $userId, $roleId);
+            $this->assessmentService->submitAssessment($id, $userId, $roleId, $this->getTenantId());
             ApiResponse::success('Assessment submitted for review successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -212,7 +213,7 @@ class AssessmentController extends BaseController
             $userId = $_SESSION['user_id'] ?? 1;
             $roleId = $_SESSION['role_id'] ?? 1;
 
-            $this->assessmentService->approveAssessment($id, $notes, $userId, $roleId);
+            $this->assessmentService->approveAssessment($id, $notes, $userId, $roleId, $this->getTenantId());
             ApiResponse::success('Assessment approved successfully!');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -239,7 +240,7 @@ class AssessmentController extends BaseController
             $userId = $_SESSION['user_id'] ?? 1;
             $roleId = $_SESSION['role_id'] ?? 1;
 
-            $this->assessmentService->rejectAssessment($id, $notes, $userId, $roleId);
+            $this->assessmentService->rejectAssessment($id, $notes, $userId, $roleId, $this->getTenantId());
             ApiResponse::success('Assessment rejected successfully.');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -256,6 +257,15 @@ class AssessmentController extends BaseController
             $id = filter_input(INPUT_POST, 'assessment_id', FILTER_VALIDATE_INT) ?: (int)($_POST['assessment_id'] ?? 0);
             if (!$id) {
                 throw new \Exception("Invalid assessment ID.");
+            }
+
+            $tid = $this->getTenantId();
+            if (\Backend\Core\SchemaHelper::hasColumn($this->pdo, 'privacy_assessments', 'tenant_id')) {
+                $chk = $this->pdo->prepare("SELECT id FROM privacy_assessments WHERE id = ? AND deleted_at IS NULL AND tenant_id = ? LIMIT 1");
+                $chk->execute([$id, $tid]);
+                if (!$chk->fetchColumn()) {
+                    throw new \Exception("Assessment not found.");
+                }
             }
 
             if (!isset($_FILES['evidence_file']) || $_FILES['evidence_file']['error'] !== UPLOAD_ERR_OK) {
@@ -282,12 +292,20 @@ class AssessmentController extends BaseController
                 throw new \Exception("Failed to save uploaded file on server.");
             }
 
-            // Save document record in DB
-            $stmt = $this->pdo->prepare("
-                INSERT INTO assessment_documents (assessment_id, document_type, file_path, uploaded_by)
-                VALUES (?, 'evidence', ?, ?)
-            ");
-            $stmt->execute([$id, $filePath, $userId]);
+            // Save document record in DB scoped to tenant
+            if (\Backend\Core\SchemaHelper::hasColumn($this->pdo, 'assessment_documents', 'tenant_id')) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO assessment_documents (tenant_id, assessment_id, document_type, file_path, uploaded_by)
+                    VALUES (?, ?, 'evidence', ?, ?)
+                ");
+                $stmt->execute([$tid, $id, $filePath, $userId]);
+            } else {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO assessment_documents (assessment_id, document_type, file_path, uploaded_by)
+                    VALUES (?, 'evidence', ?, ?)
+                ");
+                $stmt->execute([$id, $filePath, $userId]);
+            }
 
             ApiResponse::success('Evidence uploaded successfully!', ['file_path' => $filePath]);
         } catch (\Exception $e) {
@@ -299,7 +317,7 @@ class AssessmentController extends BaseController
     {
         $this->checkPermission('view_dashboard');
         try {
-            $data = $this->assessmentService->getDashboard();
+            $data = $this->assessmentService->getDashboard($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -314,7 +332,7 @@ class AssessmentController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid Assessment ID.");
             }
-            $data = $this->assessmentService->getHistory($id);
+            $data = $this->assessmentService->getHistory($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -330,7 +348,7 @@ class AssessmentController extends BaseController
             if (!$id) {
                 throw new \Exception("Invalid Assessment ID.");
             }
-            $this->assessmentService->exportAssessment($id, $format);
+            $this->assessmentService->exportAssessment($id, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

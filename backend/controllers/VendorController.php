@@ -43,7 +43,8 @@ class VendorController extends BaseController
                 $nextAssessmentDate,
                 $contractExpiry,
                 $notes,
-                $this->getUserId()
+                $this->getUserId(),
+                $this->getTenantId()
             );
 
             ApiResponse::success('Vendor created successfully', ['vendor_id' => $vendorId]);
@@ -86,7 +87,8 @@ class VendorController extends BaseController
                 $nextAssessmentDate,
                 $contractExpiry,
                 $notes,
-                $this->getUserId()
+                $this->getUserId(),
+                $this->getTenantId()
             );
 
             ApiResponse::success('Vendor updated successfully');
@@ -104,7 +106,7 @@ class VendorController extends BaseController
                 throw new \Exception("Invalid Vendor ID.");
             }
 
-            $this->vendorService->deleteVendor($id, $this->getUserId());
+            $this->vendorService->deleteVendor($id, $this->getUserId(), $this->getTenantId());
             ApiResponse::success('Vendor deleted successfully');
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -120,7 +122,7 @@ class VendorController extends BaseController
                 throw new \Exception("Invalid Vendor ID.");
             }
 
-            $data = $this->vendorService->getVendorDetail($id);
+            $data = $this->vendorService->getVendorDetail($id, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -137,7 +139,7 @@ class VendorController extends BaseController
             $status = trim($_GET['status'] ?? '');
             $page = filter_input(INPUT_GET, 'p', FILTER_VALIDATE_INT) ?: 1;
 
-            $data = $this->vendorService->getVendorsList($search, $category, $risk, $status, $page);
+            $data = $this->vendorService->getVendorsList($search, $category, $risk, $status, $page, 10, $this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -148,7 +150,7 @@ class VendorController extends BaseController
     {
         $this->checkPermission('view_dashboard');
         try {
-            $data = $this->vendorService->getVendorKpis();
+            $data = $this->vendorService->getVendorKpis($this->getTenantId());
             ApiResponse::success('Success', $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -165,7 +167,7 @@ class VendorController extends BaseController
             $status = trim($_GET['status'] ?? '');
             $format = strtolower(trim($_GET['format'] ?? 'csv'));
 
-            $this->vendorService->exportVendors($search, $category, $risk, $status, $format);
+            $this->vendorService->exportVendors($search, $category, $risk, $status, $format, $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }

@@ -21,7 +21,7 @@ class SettingsController extends BaseController
     public function profile()
     {
         try {
-            $user = $this->settingsService->getProfile($this->getUserId());
+            $user = $this->settingsService->getProfile($this->getUserId(), $this->getTenantId());
 
             if (isset($user['profile_image'])) {
                 $user['profile_image'] = getProfileImageUrl($user['profile_image']);
@@ -64,10 +64,10 @@ class SettingsController extends BaseController
                 }
             }
 
-            $this->settingsService->updateProfile($this->getUserId(), $firstName, $lastName, $phone);
+            $this->settingsService->updateProfile($this->getUserId(), $firstName, $lastName, $phone, $this->getTenantId());
 
             if ($dbPath) {
-                $this->settingsService->updateProfileImage($this->getUserId(), $dbPath);
+                $this->settingsService->updateProfileImage($this->getUserId(), $dbPath, $this->getTenantId());
                 $_SESSION['profile_image'] = $dbPath;
             }
 
@@ -92,7 +92,7 @@ class SettingsController extends BaseController
                 throw new \Exception("No image uploaded.");
             }
 
-            $imagePath = $this->settingsService->updateProfileImage($this->getUserId(), $_FILES['profile_image']);
+            $imagePath = $this->settingsService->updateProfileImage($this->getUserId(), $_FILES['profile_image'], $this->getTenantId());
 
             $_SESSION['profile_image'] = $imagePath;
 
@@ -115,7 +115,7 @@ class SettingsController extends BaseController
             $newPassword     = trim($_POST['new_password'] ?? '');
             $confirmPassword = trim($_POST['confirm_password'] ?? '');
 
-            $this->settingsService->changePassword($this->getUserId(), $currentPassword, $newPassword, $confirmPassword);
+            $this->settingsService->changePassword($this->getUserId(), $currentPassword, $newPassword, $confirmPassword, $this->getTenantId());
             ApiResponse::success("Password updated successfully.");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -128,7 +128,7 @@ class SettingsController extends BaseController
     public function get2faStatus()
     {
         try {
-            $status = $this->settingsService->get2faStatus($this->getUserId());
+            $status = $this->settingsService->get2faStatus($this->getUserId(), $this->getTenantId());
             ApiResponse::success("2FA status retrieved", $status);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -138,7 +138,7 @@ class SettingsController extends BaseController
     public function setup2fa()
     {
         try {
-            $data = $this->settingsService->setup2fa($this->getUserId());
+            $data = $this->settingsService->setup2fa($this->getUserId(), $this->getTenantId());
             ApiResponse::success("2FA setup secret generated", $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -151,7 +151,7 @@ class SettingsController extends BaseController
             $secret  = trim($_POST['secret'] ?? '');
             $otpCode = trim($_POST['otp_code'] ?? $_POST['code'] ?? '');
 
-            $res = $this->settingsService->enable2fa($this->getUserId(), $secret, $otpCode);
+            $res = $this->settingsService->enable2fa($this->getUserId(), $secret, $otpCode, $this->getTenantId());
             ApiResponse::success("Two-Factor Authentication enabled successfully!", $res);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -162,7 +162,7 @@ class SettingsController extends BaseController
     {
         try {
             $currentPassword = trim($_POST['current_password'] ?? '');
-            $this->settingsService->disable2fa($this->getUserId(), $currentPassword);
+            $this->settingsService->disable2fa($this->getUserId(), $currentPassword, $this->getTenantId());
             ApiResponse::success("Two-Factor Authentication disabled successfully.");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -175,7 +175,7 @@ class SettingsController extends BaseController
     public function notificationPreferences()
     {
         try {
-            $preferences = $this->settingsService->getNotificationPreferences($this->getUserId());
+            $preferences = $this->settingsService->getNotificationPreferences($this->getUserId(), $this->getTenantId());
             ApiResponse::success("Notification preferences fetched successfully.", $preferences);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -201,7 +201,8 @@ class SettingsController extends BaseController
                 $consentUpdates,
                 $assessmentReminders,
                 $riskAlerts,
-                $systemAnnouncements
+                $systemAnnouncements,
+                $this->getTenantId()
             );
 
             ApiResponse::success("Notification preferences updated successfully.");
@@ -215,8 +216,9 @@ class SettingsController extends BaseController
      */
     public function listApiKeys()
     {
+        $this->checkPermission('manage_users');
         try {
-            $keys = $this->settingsService->listApiKeys($this->getUserId());
+            $keys = $this->settingsService->listApiKeys($this->getUserId(), $this->getTenantId());
             ApiResponse::success("API keys retrieved", $keys);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -225,11 +227,12 @@ class SettingsController extends BaseController
 
     public function createApiKey()
     {
+        $this->checkPermission('manage_users');
         try {
             $keyName = trim($_POST['key_name'] ?? '');
             $scopes  = trim($_POST['scopes'] ?? 'read,write');
 
-            $res = $this->settingsService->createApiKey($this->getUserId(), $keyName, $scopes);
+            $res = $this->settingsService->createApiKey($this->getUserId(), $keyName, $scopes, $this->getTenantId());
             ApiResponse::success("API Key generated successfully! Save your key now.", $res);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -238,13 +241,14 @@ class SettingsController extends BaseController
 
     public function revokeApiKey()
     {
+        $this->checkPermission('manage_users');
         try {
             $keyId = filter_input(INPUT_POST, 'key_id', FILTER_VALIDATE_INT) ?: (int)($_POST['id'] ?? 0);
             if (!$keyId) {
                 throw new \Exception("Valid API Key ID is required.");
             }
 
-            $this->settingsService->revokeApiKey($this->getUserId(), $keyId);
+            $this->settingsService->revokeApiKey($this->getUserId(), $keyId, $this->getTenantId());
             ApiResponse::success("API Key revoked successfully.");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -256,8 +260,9 @@ class SettingsController extends BaseController
      */
     public function teamPermissions()
     {
+        $this->checkPermission('manage_users');
         try {
-            $data = $this->settingsService->getRolesAndPermissionsMatrix();
+            $data = $this->settingsService->getRolesAndPermissionsMatrix($this->getTenantId());
             ApiResponse::success("Team permissions matrix loaded", $data);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -274,7 +279,7 @@ class SettingsController extends BaseController
                 $permissionIds = json_decode($permissionIds, true) ?: [];
             }
 
-            $this->settingsService->saveRolePermissionsMatrix($roleId, $permissionIds, $this->getUserId());
+            $this->settingsService->saveRolePermissionsMatrix($roleId, $permissionIds, $this->getUserId(), $this->getTenantId());
             ApiResponse::success("Team permissions matrix updated successfully.");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -286,8 +291,9 @@ class SettingsController extends BaseController
      */
     public function listDocuments()
     {
+        $this->checkAnyPermission(['manage_policies', 'view_reports', 'view_audit_logs', 'manage_users']);
         try {
-            $docs = $this->settingsService->listComplianceDocuments();
+            $docs = $this->settingsService->listComplianceDocuments($this->getTenantId());
             ApiResponse::success("Compliance documents retrieved", $docs);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -296,6 +302,7 @@ class SettingsController extends BaseController
 
     public function uploadDocument()
     {
+        $this->checkAnyPermission(['manage_policies', 'manage_users']);
         try {
             $title    = trim($_POST['title'] ?? '');
             $category = trim($_POST['category'] ?? 'General Compliance');
@@ -304,7 +311,7 @@ class SettingsController extends BaseController
                 throw new \Exception("Please select a valid document file to upload.");
             }
 
-            $docId = $this->settingsService->uploadComplianceDocument($title, $category, $_FILES['document_file'], $this->getUserId());
+            $docId = $this->settingsService->uploadComplianceDocument($title, $category, $_FILES['document_file'], $this->getUserId(), $this->getTenantId());
             ApiResponse::success("Compliance document uploaded successfully!", ["id" => $docId]);
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
@@ -313,13 +320,14 @@ class SettingsController extends BaseController
 
     public function downloadDocument()
     {
+        $this->checkAnyPermission(['manage_policies', 'view_reports', 'view_audit_logs', 'manage_users']);
         try {
             $docId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: (int)($_GET['id'] ?? 0);
             if (!$docId) {
                 throw new \Exception("Valid document ID is required.");
             }
 
-            $this->settingsService->downloadComplianceDocument($docId, $this->getUserId());
+            $this->settingsService->downloadComplianceDocument($docId, $this->getUserId(), $this->getTenantId());
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
@@ -327,16 +335,17 @@ class SettingsController extends BaseController
 
     public function deleteDocument()
     {
+        $this->checkAnyPermission(['manage_policies', 'manage_users']);
         try {
             $docId = filter_input(INPUT_POST, 'id', FILTER_VALIDATE_INT) ?: (int)($_POST['id'] ?? 0);
             if (!$docId) {
                 throw new \Exception("Valid document ID is required.");
             }
 
-            $this->settingsService->deleteComplianceDocument($docId, $this->getUserId());
+            $this->settingsService->deleteComplianceDocument($docId, $this->getUserId(), $this->getTenantId());
             ApiResponse::success("Compliance document deleted successfully.");
         } catch (\Exception $e) {
             ApiResponse::error($e->getMessage());
         }
     }
-}
+}

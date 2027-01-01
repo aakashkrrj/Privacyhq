@@ -3,6 +3,10 @@
 
 namespace Backend\Models;
 
+use Backend\Core\AuditChainService;
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
 class AuditLog
 {
     private $pdo;
@@ -15,65 +19,78 @@ class AuditLog
     /**
      * Dashboard Telemetry Metrics (Row 124)
      */
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
-        $totalEvents = (int)$this->pdo->query("SELECT COUNT(*) FROM audit_logs")->fetchColumn();
-        $eventsToday = (int)$this->pdo->query("SELECT COUNT(*) FROM audit_logs WHERE DATE(created_at) = CURRENT_DATE()")->fetchColumn();
-        $periodEvents = (int)$this->pdo->query("SELECT COUNT(*) FROM audit_logs WHERE created_at >= NOW() - INTERVAL 30 DAY")->fetchColumn();
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'audit_logs', 'tenant_id');
+        $tWhere = $hasTenant ? " WHERE tenant_id = ?" : "";
+        $tAnd = $hasTenant ? " AND tenant_id = ?" : "";
+        $tParams = $hasTenant ? [$tid] : [];
 
-        $loginEvents = (int)$this->pdo->query("
-            SELECT COUNT(*) FROM audit_logs 
-            WHERE action LIKE '%Login%' OR action LIKE '%Auth%' OR module LIKE '%Auth%' OR action LIKE '%Logout%'
-        ")->fetchColumn();
+        $scalar = function (string $sql) use ($tParams): int {
+            $s = $this->pdo->prepare($sql);
+            $s->execute($tParams);
+            return (int)$s->fetchColumn();
+        };
 
-        $mutationEvents = (int)$this->pdo->query("
-            SELECT COUNT(*) FROM audit_logs 
-            WHERE action LIKE '%Create%' OR action LIKE '%Update%' OR action LIKE '%Delete%' OR action LIKE '%Generate%' OR action LIKE '%Purge%'
-        ")->fetchColumn();
+        $totalEvents = $scalar("SELECT COUNT(*) FROM audit_logs{$tWhere}");
+        $eventsToday = $scalar("SELECT COUNT(*) FROM audit_logs WHERE DATE(created_at) = CURRENT_DATE(){$tAnd}");
+        $periodEvents = $scalar("SELECT COUNT(*) FROM audit_logs WHERE created_at >= NOW() - INTERVAL 30 DAY{$tAnd}");
 
-        $securityEvents = (int)$this->pdo->query("
-            SELECT COUNT(*) FROM audit_logs 
-            WHERE action LIKE '%Security%' OR action LIKE '%Denied%' OR action LIKE '%Failed%' OR action LIKE '%Retention%' OR action LIKE '%Permission%'
-        ")->fetchColumn();
+        $loginEvents = $scalar("
+            SELECT COUNT(*) FROM audit_logs
+            WHERE (action LIKE '%Login%' OR action LIKE '%Auth%' OR module LIKE '%Auth%' OR action LIKE '%Logout%'){$tAnd}
+        ");
 
-        $failedEvents = (int)$this->pdo->query("
-            SELECT COUNT(*) FROM audit_logs 
-            WHERE action LIKE '%Failed%' OR action LIKE '%Denied%' OR new_value LIKE '%failed%' OR old_value LIKE '%failed%'
-        ")->fetchColumn();
+        $mutationEvents = $scalar("
+            SELECT COUNT(*) FROM audit_logs
+            WHERE (action LIKE '%Create%' OR action LIKE '%Update%' OR action LIKE '%Delete%' OR action LIKE '%Generate%' OR action LIKE '%Purge%' OR action LIKE '%Revoke%'){$tAnd}
+        ");
 
-        // Module Distribution
-        $modStmt = $this->pdo->query("
+        $securityEvents = $scalar("
+            SELECT COUNT(*) FROM audit_logs
+            WHERE (action LIKE '%Security%' OR action LIKE '%Denied%' OR action LIKE '%Failed%' OR action LIKE '%Retention%' OR action LIKE '%Permission%'){$tAnd}
+        ");
+
+        $failedEvents = $scalar("
+            SELECT COUNT(*) FROM audit_logs
+            WHERE (action LIKE '%Failed%' OR action LIKE '%Denied%' OR new_value LIKE '%failed%' OR old_value LIKE '%failed%'){$tAnd}
+        ");
+
+        $modStmt = $this->pdo->prepare("
             SELECT IFNULL(NULLIF(module, ''), 'General System') AS module_name, COUNT(*) AS count
-            FROM audit_logs
+            FROM audit_logs{$tWhere}
             GROUP BY module_name
             ORDER BY count DESC
         ");
+        $modStmt->execute($tParams);
         $moduleDist = [];
         while ($row = $modStmt->fetch(\PDO::FETCH_ASSOC)) {
             $moduleDist[$row['module_name']] = (int)$row['count'];
         }
 
-        // Top Active Users
-        $userStmt = $this->pdo->query("
-            SELECT 
+        $userStmt = $this->pdo->prepare("
+            SELECT
                 COALESCE(u.email, CONCAT('User #', a.user_id)) AS user_identifier,
                 COUNT(*) AS count
             FROM audit_logs a
             LEFT JOIN users u ON a.user_id = u.id
+            " . ($hasTenant ? "WHERE a.tenant_id = ? " : "") . "
             GROUP BY a.user_id
             ORDER BY count DESC
             LIMIT 5
         ");
+        $userStmt->execute($tParams);
         $topUsers = $userStmt->fetchAll(\PDO::FETCH_ASSOC);
 
-        // 14-Day Velocity Trend
-        $trendStmt = $this->pdo->query("
+        $trendStmt = $this->pdo->prepare("
             SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS log_date, COUNT(*) AS count
             FROM audit_logs
-            WHERE created_at >= NOW() - INTERVAL 14 DAY
+            WHERE created_at >= NOW() - INTERVAL 14 DAY{$tAnd}
             GROUP BY log_date
             ORDER BY log_date ASC
         ");
+        $trendStmt->execute($tParams);
         $dailyTrend = [];
         while ($row = $trendStmt->fetch(\PDO::FETCH_ASSOC)) {
             $dailyTrend[$row['log_date']] = (int)$row['count'];
@@ -96,10 +113,17 @@ class AuditLog
     /**
      * Server-Side Paginated Log Inventory (Rows 125, 126, 127)
      */
-    public function getLogsList($search = null, $module = null, $action = null, $userId = null, $dateFrom = null, $dateTo = null, $limit = 20, $offset = 0, $sortField = 'created_at', $sortDir = 'DESC')
+    public function getLogsList($search = null, $module = null, $action = null, $userId = null, $dateFrom = null, $dateTo = null, $limit = 20, $offset = 0, $sortField = 'created_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'audit_logs', 'tenant_id');
         $whereClauses = [];
         $params = [];
+
+        if ($hasTenant) {
+            $whereClauses[] = "a.tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(a.module LIKE ? OR a.action LIKE ? OR u.email LIKE ? OR a.ip_address LIKE ? OR a.user_agent LIKE ? OR CAST(a.record_id AS CHAR) LIKE ?)";
@@ -175,20 +199,22 @@ class AuditLog
     /**
      * Get Single Audit Log Details by ID (Row 128)
      */
-    public function getLogById($id)
+    public function getLogById($id, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'audit_logs', 'tenant_id');
         $stmt = $this->pdo->prepare("
-            SELECT 
-                a.*, 
+            SELECT
+                a.*,
                 u.email AS user_email,
                 CONCAT(IFNULL(u.first_name,''), ' ', IFNULL(u.last_name,'')) AS user_full_name,
                 u.role_id
             FROM audit_logs a
             LEFT JOIN users u ON a.user_id = u.id
-            WHERE a.id = ?
+            WHERE a.id = ?" . ($hasTenant ? " AND a.tenant_id = ?" : "") . "
             LIMIT 1
         ");
-        $stmt->execute([(int)$id]);
+        $stmt->execute($hasTenant ? [(int)$id, $tid] : [(int)$id]);
         $rec = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         if (!$rec) {
@@ -201,74 +227,130 @@ class AuditLog
     /**
      * Get Retention Settings (Row 130)
      */
-    public function getRetentionSettings()
+    public function getRetentionSettings(?int $tenantId = null)
     {
-        $stmt = $this->pdo->query("SELECT * FROM audit_retention_settings ORDER BY id ASC LIMIT 1");
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'audit_retention_settings', 'tenant_id');
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("SELECT * FROM audit_retention_settings WHERE tenant_id = ? ORDER BY id ASC LIMIT 1");
+            $stmt->execute([$tid]);
+        } else {
+            $stmt = $this->pdo->query("SELECT * FROM audit_retention_settings ORDER BY id ASC LIMIT 1");
+        }
         $res = $stmt->fetch(\PDO::FETCH_ASSOC);
         if (!$res) {
             return [
                 'id' => 1,
-                'retention_days' => 90,
-                'auto_purge_enabled' => 1,
-                'archive_before_purge' => 0,
+                'tenant_id' => $tid,
+                'retention_days' => AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS,
+                'min_compliance_retention_days' => AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS,
+                'auto_purge_enabled' => 0,
+                'archive_before_purge' => 1,
                 'last_purge_at' => null,
                 'updated_by' => 1,
                 'updated_at' => date('Y-m-d H:i:s')
             ];
         }
+        $res['min_compliance_retention_days'] = (int)($res['min_compliance_retention_days'] ?? AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS);
         return $res;
     }
 
     /**
-     * Save Retention Settings (Row 130)
+     * Save Retention Settings (Row 130) — enforces minimum 7-year (2557-day) compliance floor.
      */
-    public function saveRetentionSettings($days, $autoPurge, $archiveBeforePurge = 0, $userId = 1)
+    public function saveRetentionSettings($days, $autoPurge, $archiveBeforePurge = 1, $userId = 1, ?int $tenantId = null)
     {
-        $days = max(1, min(3650, (int)$days));
+        $days = (int)$days;
+        if ($days < AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS) {
+            throw new \Exception(
+                "Minimum 7-year audit log retention (" . AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS . " days) is required under DPDP Rules Schedule I-B."
+            );
+        }
+        $days = min(36500, $days);
         $autoPurge = $autoPurge ? 1 : 0;
         $archiveBeforePurge = $archiveBeforePurge ? 1 : 0;
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'audit_retention_settings', 'tenant_id');
 
-        $stmt = $this->pdo->prepare("
-            UPDATE audit_retention_settings 
-            SET retention_days = ?, auto_purge_enabled = ?, archive_before_purge = ?, updated_by = ?, updated_at = NOW()
-            WHERE id = 1
-        ");
-        $stmt->execute([$days, $autoPurge, $archiveBeforePurge, $userId]);
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                UPDATE audit_retention_settings
+                SET retention_days = ?, auto_purge_enabled = ?, archive_before_purge = ?, updated_by = ?, updated_at = NOW()
+                WHERE tenant_id = ?
+            ");
+            $stmt->execute([$days, $autoPurge, $archiveBeforePurge, $userId, $tid]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                UPDATE audit_retention_settings
+                SET retention_days = ?, auto_purge_enabled = ?, archive_before_purge = ?, updated_by = ?, updated_at = NOW()
+                WHERE id = 1
+            ");
+            $stmt->execute([$days, $autoPurge, $archiveBeforePurge, $userId]);
+        }
         return true;
     }
 
     /**
-     * Purge Expired Audit Logs (Row 130)
+     * Purge Expired Audit Logs (Row 130) — never deletes logs within the 7-year floor or protected compliance modules.
      */
-    public function purgeOldLogs($retentionDays = 90, $userId = 1)
+    public function purgeOldLogs($retentionDays = null, $userId = 1, ?int $tenantId = null)
     {
-        $retentionDays = max(1, (int)$retentionDays);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $settings = $this->getRetentionSettings($tid);
+        $effectiveDays = $retentionDays !== null ? (int)$retentionDays : (int)$settings['retention_days'];
 
-        // Count logs eligible for purge
-        $stmtCount = $this->pdo->prepare("
-            SELECT COUNT(*) FROM audit_logs 
-            WHERE created_at < NOW() - INTERVAL ? DAY
-        ");
-        $stmtCount->execute([$retentionDays]);
+        if ($effectiveDays < AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS) {
+            throw new \Exception(
+                "Retention purge rejected: minimum retention is " . AuditChainService::MIN_COMPLIANCE_RETENTION_DAYS . " days (7 years)."
+            );
+        }
+
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'audit_logs', 'tenant_id');
+        $hasRetUntil = SchemaHelper::hasColumn($this->pdo, 'audit_logs', 'retention_until');
+        $protected = AuditChainService::getProtectedComplianceModules();
+        $placeholders = implode(',', array_fill(0, count($protected), '?'));
+
+        $where = [
+            "created_at < NOW() - INTERVAL ? DAY",
+            "module NOT IN ({$placeholders})"
+        ];
+        $params = array_merge([$effectiveDays], $protected);
+
+        if ($hasRetUntil) {
+            $where[] = "(retention_until IS NOT NULL AND retention_until <= CURDATE())";
+        }
+        if ($hasTenant) {
+            $where[] = "tenant_id = ?";
+            $params[] = $tid;
+        }
+
+        $whereSql = implode(' AND ', $where);
+
+        $stmtCount = $this->pdo->prepare("SELECT COUNT(*) FROM audit_logs WHERE {$whereSql}");
+        $stmtCount->execute($params);
         $purgeCount = (int)$stmtCount->fetchColumn();
 
         if ($purgeCount > 0) {
-            // Delete expired logs
-            $stmtDel = $this->pdo->prepare("
-                DELETE FROM audit_logs 
-                WHERE created_at < NOW() - INTERVAL ? DAY
-            ");
-            $stmtDel->execute([$retentionDays]);
+            $stmtDel = $this->pdo->prepare("DELETE FROM audit_logs WHERE {$whereSql}");
+            $stmtDel->execute($params);
         }
 
-        // Update last_purge_at
-        $stmtUpdate = $this->pdo->prepare("
-            UPDATE audit_retention_settings 
-            SET last_purge_at = NOW(), updated_by = ? 
-            WHERE id = 1
-        ");
-        $stmtUpdate->execute([$userId]);
+        if (SchemaHelper::hasColumn($this->pdo, 'audit_retention_settings', 'tenant_id')) {
+            $stmtUpdate = $this->pdo->prepare("
+                UPDATE audit_retention_settings
+                SET last_purge_at = NOW(), updated_by = ?
+                WHERE tenant_id = ?
+            ");
+            $stmtUpdate->execute([$userId, $tid]);
+        } else {
+            $stmtUpdate = $this->pdo->prepare("
+                UPDATE audit_retention_settings
+                SET last_purge_at = NOW(), updated_by = ?
+                WHERE id = 1
+            ");
+            $stmtUpdate->execute([$userId]);
+        }
 
-        return ['purged_count' => $purgeCount, 'retention_days' => $retentionDays];
+        return ['purged_count' => $purgeCount, 'retention_days' => $effectiveDays];
     }
 }

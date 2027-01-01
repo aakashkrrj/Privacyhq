@@ -3,6 +3,12 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class Ropa
 {
     private $pdo;
@@ -12,11 +18,23 @@ class Ropa
         $this->pdo = $pdo;
     }
 
+    private function tenantClause(string $table, string $alias = '', ?int $tenantId = null): array
+    {
+        if (!SchemaHelper::hasColumn($this->pdo, $table, 'tenant_id')) {
+            return ['', []];
+        }
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        return [" AND {$prefix}tenant_id = ?", [TenantContext::getCurrentTenantId($tenantId)]];
+    }
+
     /**
      * Create a new processing activity (ROPA record)
      */
-    public function create($data, $userId = 1)
+    public function create($data, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'processing_activities', 'tenant_id');
+
         $activityName = trim($data['activity_name'] ?? '');
         $purpose = trim($data['purpose'] ?? '');
         $department = trim($data['department'] ?? 'General Privacy');
@@ -48,49 +66,93 @@ class Ropa
         $nextId = ((int)$stmtCount->fetchColumn()) + 1;
         $ropaCode = 'ROPA-' . str_pad($nextId, 4, '0', STR_PAD_LEFT);
 
-        $stmt = $this->pdo->prepare("
-            INSERT INTO processing_activities 
-                (ropa_code, activity_name, purpose, department, data_controller, business_owner, controller_role, legal_basis,
-                 data_categories, data_subjects, processing_operations, data_source, recipients, third_parties,
-                 international_transfers, transfer_safeguards, retention_period, retention_basis, disposal_mechanism,
-                 storage_location, safeguards, technical_measures, organizational_measures, risk_level, status, review_date,
-                 created_by, created_at, updated_at)
-            VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-        ");
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO processing_activities 
+                    (tenant_id, ropa_code, activity_name, purpose, department, data_controller, business_owner, controller_role, legal_basis,
+                     data_categories, data_subjects, processing_operations, data_source, recipients, third_parties,
+                     international_transfers, transfer_safeguards, retention_period, retention_basis, disposal_mechanism,
+                     storage_location, safeguards, technical_measures, organizational_measures, risk_level, status, review_date,
+                     created_by, created_at, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
 
-        $stmt->execute([
-            $ropaCode,
-            $activityName,
-            $purpose,
-            $department,
-            $dataController,
-            $businessOwner,
-            $controllerRole,
-            $legalBasis,
-            $dataCategories,
-            $dataSubjects,
-            $processingOperations,
-            $dataSource,
-            $recipients,
-            $thirdParties,
-            $internationalTransfers,
-            $transferSafeguards,
-            $retentionPeriod,
-            $retentionBasis,
-            $disposalMechanism,
-            $storageLocation,
-            $safeguards,
-            $technicalMeasures,
-            $organizationalMeasures,
-            $riskLevel,
-            $status,
-            $reviewDate,
-            $userId
-        ]);
+            $stmt->execute([
+                $tid,
+                $ropaCode,
+                $activityName,
+                $purpose,
+                $department,
+                $dataController,
+                $businessOwner,
+                $controllerRole,
+                $legalBasis,
+                $dataCategories,
+                $dataSubjects,
+                $processingOperations,
+                $dataSource,
+                $recipients,
+                $thirdParties,
+                $internationalTransfers,
+                $transferSafeguards,
+                $retentionPeriod,
+                $retentionBasis,
+                $disposalMechanism,
+                $storageLocation,
+                $safeguards,
+                $technicalMeasures,
+                $organizationalMeasures,
+                $riskLevel,
+                $status,
+                $reviewDate,
+                $userId
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO processing_activities 
+                    (ropa_code, activity_name, purpose, department, data_controller, business_owner, controller_role, legal_basis,
+                     data_categories, data_subjects, processing_operations, data_source, recipients, third_parties,
+                     international_transfers, transfer_safeguards, retention_period, retention_basis, disposal_mechanism,
+                     storage_location, safeguards, technical_measures, organizational_measures, risk_level, status, review_date,
+                     created_by, created_at, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+
+            $stmt->execute([
+                $ropaCode,
+                $activityName,
+                $purpose,
+                $department,
+                $dataController,
+                $businessOwner,
+                $controllerRole,
+                $legalBasis,
+                $dataCategories,
+                $dataSubjects,
+                $processingOperations,
+                $dataSource,
+                $recipients,
+                $thirdParties,
+                $internationalTransfers,
+                $transferSafeguards,
+                $retentionPeriod,
+                $retentionBasis,
+                $disposalMechanism,
+                $storageLocation,
+                $safeguards,
+                $technicalMeasures,
+                $organizationalMeasures,
+                $riskLevel,
+                $status,
+                $reviewDate,
+                $userId
+            ]);
+        }
 
         $ropaId = $this->pdo->lastInsertId();
-        $this->logHistory($ropaId, 'ROPA Created', $userId, null, $status, "Processing activity record created with code {$ropaCode}.");
+        $this->logHistory($ropaId, 'ROPA Created', $userId, null, $status, "Processing activity record created with code {$ropaCode}.", $tid);
 
         return $ropaId;
     }
@@ -98,9 +160,10 @@ class Ropa
     /**
      * Update an existing processing activity
      */
-    public function update($id, $data, $userId = 1)
+    public function update($id, $data, $userId = 1, ?int $tenantId = null)
     {
-        $old = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $old = $this->findById($id, $tid);
         if (!$old) {
             throw new \Exception("ROPA record not found.");
         }
@@ -131,6 +194,7 @@ class Ropa
         $status = trim($data['status'] ?? $old['status']);
         $reviewDate = !empty($data['review_date']) ? $data['review_date'] : $old['review_date'];
 
+        [$tClause, $tParams] = $this->tenantClause('processing_activities', '', $tid);
         $stmt = $this->pdo->prepare("
             UPDATE processing_activities 
             SET activity_name = ?,
@@ -160,10 +224,10 @@ class Ropa
                 review_date = ?,
                 updated_by = ?,
                 updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$tClause}
         ");
 
-        $success = $stmt->execute([
+        $success = $stmt->execute(array_merge([
             $activityName,
             $purpose,
             $department,
@@ -190,8 +254,8 @@ class Ropa
             $status,
             $reviewDate,
             $userId,
-            $id
-        ]);
+            (int)$id
+        ], $tParams));
 
         if ($success) {
             $changes = [];
@@ -209,7 +273,7 @@ class Ropa
             }
 
             $detailMsg = !empty($changes) ? implode(", ", $changes) : "Record details updated.";
-            $this->logHistory($id, 'ROPA Updated', $userId, $old['status'], $status, $detailMsg);
+            $this->logHistory($id, 'ROPA Updated', $userId, $old['status'], $status, $detailMsg, $tid);
         }
 
         return $success;
@@ -218,12 +282,14 @@ class Ropa
     /**
      * Soft delete processing activity
      */
-    public function delete($id, $userId = 1)
+    public function delete($id, $userId = 1, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("UPDATE processing_activities SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?");
-        $success = $stmt->execute([$id]);
-        if ($success) {
-            $this->logHistory($id, 'ROPA Deleted', $userId, null, null, "ROPA record soft-deleted.");
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$tClause, $tParams] = $this->tenantClause('processing_activities', '', $tid);
+        $stmt = $this->pdo->prepare("UPDATE processing_activities SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL{$tClause}");
+        $success = $stmt->execute(array_merge([(int)$id], $tParams));
+        if ($success && $stmt->rowCount() > 0) {
+            $this->logHistory($id, 'ROPA Deleted', $userId, null, null, "ROPA record soft-deleted.", $tid);
         }
         return $success;
     }
@@ -231,28 +297,35 @@ class Ropa
     /**
      * Fetch single ROPA record by ID
      */
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('processing_activities', 'pa', $tenantId);
         $stmt = $this->pdo->prepare("
             SELECT pa.*,
                    COALESCE(pa.ropa_code, CONCAT('ROPA-', LPAD(pa.id, 4, '0'))) AS ropa_code,
                    u.email AS creator_email, u.first_name AS creator_first, u.last_name AS creator_last
             FROM processing_activities pa
             LEFT JOIN users u ON pa.created_by = u.id
-            WHERE pa.id = ? AND pa.deleted_at IS NULL
+            WHERE pa.id = ? AND pa.deleted_at IS NULL{$tClause}
             LIMIT 1
         ");
-        $stmt->execute([$id]);
+        $stmt->execute(array_merge([(int)$id], $tParams));
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Get paginated and filtered ROPA list
      */
-    public function getList($search = null, $statusFilter = null, $departmentFilter = null, $lawfulBasisFilter = null, $controllerRoleFilter = null, $overdueFilter = null, $limit = 10, $offset = 0, $sortField = 'created_at', $sortDir = 'DESC')
+    public function getList($search = null, $statusFilter = null, $departmentFilter = null, $lawfulBasisFilter = null, $controllerRoleFilter = null, $overdueFilter = null, $limit = 10, $offset = 0, $sortField = 'created_at', $sortDir = 'DESC', ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $whereClauses = ["deleted_at IS NULL"];
         $params = [];
+
+        if (SchemaHelper::hasColumn($this->pdo, 'processing_activities', 'tenant_id')) {
+            $whereClauses[] = "tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(activity_name LIKE ? OR purpose LIKE ? OR ropa_code LIKE ? OR data_controller LIKE ? OR business_owner LIKE ? OR department LIKE ? OR legal_basis LIKE ? OR data_categories LIKE ? OR data_subjects LIKE ? OR storage_location LIKE ?)";
@@ -350,8 +423,9 @@ class Ropa
     /**
      * Live database-backed dashboard metrics
      */
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
+        [$tClause, $tParams] = $this->tenantClause('processing_activities', '', $tenantId);
         $kpiSql = "
             SELECT 
                 COUNT(*) AS total_activities,
@@ -365,50 +439,60 @@ class Ropa
                 SUM(IF(international_transfers = 'Yes', 1, 0)) AS international_transfers,
                 SUM(IF(risk_level = 'High', 1, 0)) AS high_risk_activities
             FROM processing_activities
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$tClause}
         ";
 
-        $data = $this->pdo->query($kpiSql)->fetch(\PDO::FETCH_ASSOC);
+        $stmtKpi = $this->pdo->prepare($kpiSql);
+        $stmtKpi->execute($tParams);
+        $data = $stmtKpi->fetch(\PDO::FETCH_ASSOC);
 
         // Lawful basis distribution
         $legalSql = "
             SELECT legal_basis, COUNT(*) AS count 
             FROM processing_activities 
-            WHERE deleted_at IS NULL AND legal_basis IS NOT NULL AND legal_basis != ''
+            WHERE deleted_at IS NULL AND legal_basis IS NOT NULL AND legal_basis != ''{$tClause}
             GROUP BY legal_basis
             ORDER BY count DESC
         ";
-        $legalDist = $this->pdo->query($legalSql)->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $stmtLegal = $this->pdo->prepare($legalSql);
+        $stmtLegal->execute($tParams);
+        $legalDist = $stmtLegal->fetchAll(\PDO::FETCH_KEY_PAIR);
 
         // Department distribution
         $deptSql = "
             SELECT department, COUNT(*) AS count 
             FROM processing_activities 
-            WHERE deleted_at IS NULL AND department IS NOT NULL AND department != ''
+            WHERE deleted_at IS NULL AND department IS NOT NULL AND department != ''{$tClause}
             GROUP BY department
             ORDER BY count DESC
         ";
-        $deptDist = $this->pdo->query($deptSql)->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $stmtDept = $this->pdo->prepare($deptSql);
+        $stmtDept->execute($tParams);
+        $deptDist = $stmtDept->fetchAll(\PDO::FETCH_KEY_PAIR);
 
         // Controller vs Processor role distribution
         $roleSql = "
             SELECT controller_role, COUNT(*) AS count 
             FROM processing_activities 
-            WHERE deleted_at IS NULL AND controller_role IS NOT NULL AND controller_role != ''
+            WHERE deleted_at IS NULL AND controller_role IS NOT NULL AND controller_role != ''{$tClause}
             GROUP BY controller_role
             ORDER BY count DESC
         ";
-        $roleDist = $this->pdo->query($roleSql)->fetchAll(\PDO::FETCH_KEY_PAIR);
+        $stmtRole = $this->pdo->prepare($roleSql);
+        $stmtRole->execute($tParams);
+        $roleDist = $stmtRole->fetchAll(\PDO::FETCH_KEY_PAIR);
 
         // Recent ROPA activity
         $recentSql = "
             SELECT id, COALESCE(ropa_code, CONCAT('ROPA-', LPAD(id, 4, '0'))) AS ropa_code, activity_name, department, status, created_at
             FROM processing_activities
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$tClause}
             ORDER BY created_at DESC
             LIMIT 5
         ";
-        $recent = $this->pdo->query($recentSql)->fetchAll(\PDO::FETCH_ASSOC);
+        $stmtRec = $this->pdo->prepare($recentSql);
+        $stmtRec->execute($tParams);
+        $recent = $stmtRec->fetchAll(\PDO::FETCH_ASSOC);
 
         return [
             'total_activities' => (int)($data['total_activities'] ?? 0),
@@ -431,30 +515,44 @@ class Ropa
     /**
      * Log history event to ropa_history
      */
-    public function logHistory($ropaId, $action, $userId = 1, $oldStatus = null, $newStatus = null, $details = null)
+    public function logHistory($ropaId, $action, $userId = 1, $oldStatus = null, $newStatus = null, $details = null, ?int $tenantId = null)
     {
         try {
-            $stmt = $this->pdo->prepare("
-                INSERT INTO ropa_history (ropa_id, action, performed_by, old_status, new_status, details, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, NOW())
-            ");
-            $stmt->execute([$ropaId, $action, $userId, $oldStatus, $newStatus, $details]);
+            $tid = TenantContext::getCurrentTenantId($tenantId);
+            if (SchemaHelper::hasColumn($this->pdo, 'ropa_history', 'tenant_id')) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO ropa_history (tenant_id, ropa_id, action, performed_by, old_status, new_status, details, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NOW())
+                ");
+                $stmt->execute([$tid, $ropaId, $action, $userId, $oldStatus, $newStatus, $details]);
+            } else {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO ropa_history (ropa_id, action, performed_by, old_status, new_status, details, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, NOW())
+                ");
+                $stmt->execute([$ropaId, $action, $userId, $oldStatus, $newStatus, $details]);
+            }
         } catch (\Throwable $e) {}
     }
 
     /**
      * Get ROPA audit history logs
      */
-    public function getHistory($ropaId)
+    public function getHistory($ropaId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (!$this->findById($ropaId, $tid)) {
+            throw new \Exception("ROPA processing activity record not found.");
+        }
+        [$tClause, $tParams] = $this->tenantClause('ropa_history', 'h', $tid);
         $stmt = $this->pdo->prepare("
             SELECT h.*, u.email, u.first_name, u.last_name
             FROM ropa_history h
             LEFT JOIN users u ON h.performed_by = u.id
-            WHERE h.ropa_id = ?
+            WHERE h.ropa_id = ?{$tClause}
             ORDER BY h.id DESC
         ");
-        $stmt->execute([$ropaId]);
+        $stmt->execute(array_merge([(int)$ropaId], $tParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 }

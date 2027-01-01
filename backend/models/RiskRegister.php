@@ -3,6 +3,12 @@
 
 namespace Backend\Models;
 
+use Backend\Core\SchemaHelper;
+use Backend\Core\TenantContext;
+
+require_once __DIR__ . '/../core/SchemaHelper.php';
+require_once __DIR__ . '/../core/TenantContext.php';
+
 class RiskRegister
 {
     private $pdo;
@@ -10,6 +16,15 @@ class RiskRegister
     public function __construct(\PDO $pdo)
     {
         $this->pdo = $pdo;
+    }
+
+    private function tenantClause(string $table, string $alias = '', ?int $tenantId = null): array
+    {
+        if (!SchemaHelper::hasColumn($this->pdo, $table, 'tenant_id')) {
+            return ['', []];
+        }
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        return [" AND {$prefix}tenant_id = ?", [TenantContext::getCurrentTenantId($tenantId)]];
     }
 
     public function getOrCreateCategory($categoryName)
@@ -63,12 +78,38 @@ class RiskRegister
     /**
      * Create a new risk record
      */
-    public function createRisk($data, $userId = 1)
+    public function createRisk($data, $userId = 1, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $hasTenant = SchemaHelper::hasColumn($this->pdo, 'assessment_risks', 'tenant_id');
+
         $inh = $this->calculateScoreAndLevel($data['inherent_likelihood'] ?? 3, $data['inherent_impact'] ?? 3);
         $res = $this->calculateScoreAndLevel($data['residual_likelihood'] ?? 2, $data['residual_impact'] ?? 2);
 
-        $assessmentId = $data['assessment_id'] ?? 1;
+        $assessmentId = !empty($data['assessment_id']) ? (int)$data['assessment_id'] : null;
+        if ($assessmentId !== null) {
+            [$paClause, $paParams] = $this->tenantClause('privacy_assessments', '', $tid);
+            $chkAss = $this->pdo->prepare("SELECT id FROM privacy_assessments WHERE id = ? AND deleted_at IS NULL{$paClause} LIMIT 1");
+            $chkAss->execute(array_merge([$assessmentId], $paParams));
+            if (!$chkAss->fetchColumn()) {
+                throw new \Exception("Referenced assessment not found for the active tenant.");
+            }
+        } elseif ($hasTenant) {
+            $stmtNullable = $this->pdo->prepare("
+                SELECT IS_NULLABLE FROM information_schema.columns
+                WHERE table_schema = DATABASE() AND table_name = 'assessment_risks' AND column_name = 'assessment_id'
+                LIMIT 1
+            ");
+            $stmtNullable->execute();
+            if (strtoupper((string)$stmtNullable->fetchColumn()) !== 'YES') {
+                // Pre-021 legacy fallback: find a valid assessment belonging to active tenant
+                [$paClause, $paParams] = $this->tenantClause('privacy_assessments', '', $tid);
+                $fallbackStmt = $this->pdo->prepare("SELECT id FROM privacy_assessments WHERE deleted_at IS NULL{$paClause} ORDER BY id ASC LIMIT 1");
+                $fallbackStmt->execute($paParams);
+                $assessmentId = $fallbackStmt->fetchColumn() ?: null;
+            }
+        }
+
         $title = trim($data['title'] ?? '');
         $category = trim($data['category'] ?? 'Data Privacy');
         $riskSource = trim($data['risk_source'] ?? 'Internal Audit');
@@ -87,52 +128,97 @@ class RiskRegister
 
         $riskCategoryId = $this->getOrCreateCategory($category);
 
-        $stmt = $this->pdo->prepare("
-            INSERT INTO assessment_risks 
-                (assessment_id, risk_category_id, risk_code, description, category, risk_source, affected_asset, owner, department,
-                 inherent_likelihood, inherent_impact, inherent_score, inherent_level,
-                 residual_likelihood, residual_impact, residual_score, residual_level,
-                 treatment_strategy, status, target_date, created_by, created_at, updated_at)
-            VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-        ");
+        if ($hasTenant) {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_risks 
+                    (tenant_id, assessment_id, risk_category_id, risk_code, description, category, risk_source, affected_asset, owner, department,
+                     inherent_likelihood, inherent_impact, inherent_score, inherent_level,
+                     residual_likelihood, residual_impact, residual_score, residual_level,
+                     treatment_strategy, status, target_date, created_by, created_at, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
 
-        $stmt->execute([
-            $assessmentId,
-            $riskCategoryId,
-            $riskCode,
-            $title,
-            $category,
-            $riskSource,
-            $affectedAsset,
-            $owner,
-            $department,
-            $inh['likelihood'],
-            $inh['impact'],
-            $inh['score'],
-            $inh['level'],
-            $res['likelihood'],
-            $res['impact'],
-            $res['score'],
-            $res['level'],
-            $treatmentStrategy,
-            $status,
-            $targetDate,
-            $userId
-        ]);
+            $stmt->execute([
+                $tid,
+                $assessmentId,
+                $riskCategoryId,
+                $riskCode,
+                $title,
+                $category,
+                $riskSource,
+                $affectedAsset,
+                $owner,
+                $department,
+                $inh['likelihood'],
+                $inh['impact'],
+                $inh['score'],
+                $inh['level'],
+                $res['likelihood'],
+                $res['impact'],
+                $res['score'],
+                $res['level'],
+                $treatmentStrategy,
+                $status,
+                $targetDate,
+                $userId
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare("
+                INSERT INTO assessment_risks 
+                    (assessment_id, risk_category_id, risk_code, description, category, risk_source, affected_asset, owner, department,
+                     inherent_likelihood, inherent_impact, inherent_score, inherent_level,
+                     residual_likelihood, residual_impact, residual_score, residual_level,
+                     treatment_strategy, status, target_date, created_by, created_at, updated_at)
+                VALUES 
+                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            ");
+
+            $stmt->execute([
+                $assessmentId,
+                $riskCategoryId,
+                $riskCode,
+                $title,
+                $category,
+                $riskSource,
+                $affectedAsset,
+                $owner,
+                $department,
+                $inh['likelihood'],
+                $inh['impact'],
+                $inh['score'],
+                $inh['level'],
+                $res['likelihood'],
+                $res['impact'],
+                $res['score'],
+                $res['level'],
+                $treatmentStrategy,
+                $status,
+                $targetDate,
+                $userId
+            ]);
+        }
 
         $riskId = $this->pdo->lastInsertId();
 
         // Save initial mitigation details if provided
         if (!empty($mitigationPlan)) {
-            $stmtMit = $this->pdo->prepare("
-                INSERT INTO risk_mitigations (risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'In Progress', NOW(), NOW())
-            ");
-            $stmtMit->execute([$riskId, $title . ' Mitigation Plan', $mitigationPlan, $owner, $targetDate]);
+            if (SchemaHelper::hasColumn($this->pdo, 'risk_mitigations', 'tenant_id')) {
+                $stmtMit = $this->pdo->prepare("
+                    INSERT INTO risk_mitigations (tenant_id, risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, 'in_progress', NOW(), NOW())
+                ");
+                $stmtMit->execute([$tid, $riskId, $title . ' Mitigation Plan', $mitigationPlan, $owner, $targetDate]);
+            } else {
+                $stmtMit = $this->pdo->prepare("
+                    INSERT INTO risk_mitigations (risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 'in_progress', NOW(), NOW())
+                ");
+                $stmtMit->execute([$riskId, $title . ' Mitigation Plan', $mitigationPlan, $owner, $targetDate]);
+            }
         }
 
-        $this->logHistory($riskId, 'Risk Created', $userId, null, $res['score'], null, $res['level'], "Risk record created with code {$riskCode}.");
+        $this->logHistory($riskId, 'Risk Created', $userId, null, $res['score'], null, $res['level'], "Risk record created with code {$riskCode}.", $tid);
 
         return $riskId;
     }
@@ -140,9 +226,10 @@ class RiskRegister
     /**
      * Update an existing risk record
      */
-    public function updateRisk($id, $data, $userId = 1)
+    public function updateRisk($id, $data, $userId = 1, ?int $tenantId = null)
     {
-        $old = $this->findById($id);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $old = $this->findById($id, $tid);
         if (!$old) {
             throw new \Exception("Risk record not found.");
         }
@@ -162,6 +249,7 @@ class RiskRegister
         $mitigationPlan = trim($data['mitigation'] ?? ($data['mitigation_plan'] ?? $old['mitigation']));
 
         $riskCategoryId = $this->getOrCreateCategory($category);
+        [$arClause, $arParams] = $this->tenantClause('assessment_risks', '', $tid);
 
         $stmt = $this->pdo->prepare("
             UPDATE assessment_risks 
@@ -185,10 +273,10 @@ class RiskRegister
                 target_date = ?,
                 updated_by = ?,
                 updated_at = NOW()
-            WHERE id = ? AND deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL{$arClause}
         ");
 
-        $success = $stmt->execute([
+        $success = $stmt->execute(array_merge([
             $riskCategoryId,
             $title,
             $category,
@@ -208,35 +296,44 @@ class RiskRegister
             $status,
             $targetDate,
             $userId,
-            $id
-        ]);
+            (int)$id
+        ], $arParams));
 
         if ($success) {
             // Update or insert mitigation record
-            $checkMit = $this->pdo->prepare("SELECT id FROM risk_mitigations WHERE risk_id = ? LIMIT 1");
-            $checkMit->execute([$id]);
+            [$mClause, $mParams] = $this->tenantClause('risk_mitigations', '', $tid);
+            $checkMit = $this->pdo->prepare("SELECT id FROM risk_mitigations WHERE risk_id = ?{$mClause} LIMIT 1");
+            $checkMit->execute(array_merge([(int)$id], $mParams));
             $mitId = $checkMit->fetchColumn();
 
             if ($mitId) {
                 $stmtMit = $this->pdo->prepare("
                     UPDATE risk_mitigations 
                     SET implementation_details = ?, mitigation_owner = ?, target_date = ?, updated_at = NOW() 
-                    WHERE id = ?
+                    WHERE id = ?{$mClause}
                 ");
-                $stmtMit->execute([$mitigationPlan, $owner, $targetDate, $mitId]);
+                $stmtMit->execute(array_merge([$mitigationPlan, $owner, $targetDate, (int)$mitId], $mParams));
             } else if (!empty($mitigationPlan)) {
-                $stmtMit = $this->pdo->prepare("
-                    INSERT INTO risk_mitigations (risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 'In Progress', NOW(), NOW())
-                ");
-                $stmtMit->execute([$id, $title . ' Mitigation Plan', $mitigationPlan, $owner, $targetDate]);
+                if (SchemaHelper::hasColumn($this->pdo, 'risk_mitigations', 'tenant_id')) {
+                    $stmtMit = $this->pdo->prepare("
+                        INSERT INTO risk_mitigations (tenant_id, risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 'in_progress', NOW(), NOW())
+                    ");
+                    $stmtMit->execute([$tid, $id, $title . ' Mitigation Plan', $mitigationPlan, $owner, $targetDate]);
+                } else {
+                    $stmtMit = $this->pdo->prepare("
+                        INSERT INTO risk_mitigations (risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, status, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 'in_progress', NOW(), NOW())
+                    ");
+                    $stmtMit->execute([$id, $title . ' Mitigation Plan', $mitigationPlan, $owner, $targetDate]);
+                }
             }
 
             if ($old['residual_score'] != $res['score'] || $old['residual_level'] != $res['level']) {
-                $this->logHistory($id, 'Risk Re-evaluated', $userId, $old['residual_score'], $res['score'], $old['residual_level'], $res['level'], "Residual score re-calculated to {$res['score']} ({$res['level']}).");
+                $this->logHistory($id, 'Risk Re-evaluated', $userId, $old['residual_score'], $res['score'], $old['residual_level'], $res['level'], "Residual score re-calculated to {$res['score']} ({$res['level']}).", $tid);
             }
             if ($old['status_db'] !== $status) {
-                $this->logHistory($id, 'Status Updated', $userId, $old['residual_score'], $res['score'], $old['status_db'], $status, "Status updated from {$old['status_db']} to {$status}.");
+                $this->logHistory($id, 'Status Updated', $userId, $old['residual_score'], $res['score'], $old['status_db'], $status, "Status updated from {$old['status_db']} to {$status}.", $tid);
             }
         }
 
@@ -246,12 +343,14 @@ class RiskRegister
     /**
      * Soft delete risk
      */
-    public function deleteRisk($id, $userId = 1)
+    public function deleteRisk($id, $userId = 1, ?int $tenantId = null)
     {
-        $stmt = $this->pdo->prepare("UPDATE assessment_risks SET deleted_at = NOW() WHERE id = ?");
-        $success = $stmt->execute([$id]);
-        if ($success) {
-            $this->logHistory($id, 'Risk Deleted', $userId, null, null, null, null, "Risk record moved to trash/soft-deleted.");
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$arClause, $arParams] = $this->tenantClause('assessment_risks', '', $tid);
+        $stmt = $this->pdo->prepare("UPDATE assessment_risks SET deleted_at = NOW() WHERE id = ? AND deleted_at IS NULL{$arClause}");
+        $success = $stmt->execute(array_merge([(int)$id], $arParams));
+        if ($success && $stmt->rowCount() > 0) {
+            $this->logHistory($id, 'Risk Deleted', $userId, null, null, null, null, "Risk record moved to trash/soft-deleted.", $tid);
         }
         return $success;
     }
@@ -259,8 +358,10 @@ class RiskRegister
     /**
      * Fetch single risk item details
      */
-    public function findById($id)
+    public function findById($id, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        [$arClause, $arParams] = $this->tenantClause('assessment_risks', 'ar', $tid);
         $stmt = $this->pdo->prepare("
             SELECT ar.*,
                    ar.id,
@@ -278,20 +379,26 @@ class RiskRegister
             FROM assessment_risks ar
             LEFT JOIN risk_mitigations rmit ON ar.id = rmit.risk_id
             LEFT JOIN users u ON ar.created_by = u.id
-            WHERE ar.id = ? AND ar.deleted_at IS NULL
+            WHERE ar.id = ? AND ar.deleted_at IS NULL{$arClause}
             LIMIT 1
         ");
-        $stmt->execute([$id]);
+        $stmt->execute(array_merge([(int)$id], $arParams));
         return $stmt->fetch(\PDO::FETCH_ASSOC);
     }
 
     /**
      * Get paginated and filtered risk list
      */
-    public function getList($search = null, $categoryFilter = null, $riskLevelFilter = null, $statusFilter = null, $treatmentFilter = null, $ownerFilter = null, $limit = 10, $offset = 0)
+    public function getList($search = null, $categoryFilter = null, $riskLevelFilter = null, $statusFilter = null, $treatmentFilter = null, $ownerFilter = null, $limit = 10, $offset = 0, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
         $whereClauses = ["ar.deleted_at IS NULL"];
         $params = [];
+
+        if (SchemaHelper::hasColumn($this->pdo, 'assessment_risks', 'tenant_id')) {
+            $whereClauses[] = "ar.tenant_id = ?";
+            $params[] = $tid;
+        }
 
         if (!empty($search)) {
             $whereClauses[] = "(ar.description LIKE ? OR ar.risk_code LIKE ? OR ar.affected_asset LIKE ? OR ar.owner LIKE ?)";
@@ -380,8 +487,9 @@ class RiskRegister
     /**
      * Dashboard live telemetry metrics
      */
-    public function getDashboardMetrics()
+    public function getDashboardMetrics(?int $tenantId = null)
     {
+        [$arClause, $arParams] = $this->tenantClause('assessment_risks', '', $tenantId);
         $kpiSql = "
             SELECT 
                 COUNT(*) AS total_risks,
@@ -395,20 +503,24 @@ class RiskRegister
                 AVG(COALESCE(residual_score, 4)) AS avg_risk_score,
                 SUM(IF(target_date IS NOT NULL AND target_date < CURDATE() AND status != 'mitigated', 1, 0)) AS overdue_mitigations
             FROM assessment_risks
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$arClause}
         ";
 
-        $data = $this->pdo->query($kpiSql)->fetch(\PDO::FETCH_ASSOC);
+        $stmtKpi = $this->pdo->prepare($kpiSql);
+        $stmtKpi->execute($arParams);
+        $data = $stmtKpi->fetch(\PDO::FETCH_ASSOC);
 
         // Recent activity
         $recentSql = "
             SELECT id, COALESCE(risk_code, CONCAT('RSK-', LPAD(id, 4, '0'))) AS risk_code, description AS title, category, residual_level, status, target_date
             FROM assessment_risks
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$arClause}
             ORDER BY created_at DESC
             LIMIT 5
         ";
-        $recent = $this->pdo->query($recentSql)->fetchAll(\PDO::FETCH_ASSOC);
+        $stmtRec = $this->pdo->prepare($recentSql);
+        $stmtRec->execute($arParams);
+        $recent = $stmtRec->fetchAll(\PDO::FETCH_ASSOC);
 
         return [
             'total_risks' => (int)($data['total_risks'] ?? 0),
@@ -428,12 +540,13 @@ class RiskRegister
     /**
      * Interactive 5x5 Risk Matrix data (Likelihood 1-5 x Impact 1-5)
      */
-    public function getMatrixData($type = 'residual')
+    public function getMatrixData($type = 'residual', ?int $tenantId = null)
     {
         $lCol = ($type === 'inherent') ? 'inherent_likelihood' : 'residual_likelihood';
         $iCol = ($type === 'inherent') ? 'inherent_impact' : 'residual_impact';
         $scoreCol = ($type === 'inherent') ? 'inherent_score' : 'residual_score';
         $levelCol = ($type === 'inherent') ? 'inherent_level' : 'residual_level';
+        [$arClause, $arParams] = $this->tenantClause('assessment_risks', '', $tenantId);
 
         $sql = "
             SELECT 
@@ -448,9 +561,11 @@ class RiskRegister
                 $levelCol AS level,
                 status
             FROM assessment_risks
-            WHERE deleted_at IS NULL
+            WHERE deleted_at IS NULL{$arClause}
         ";
-        $risks = $this->pdo->query($sql)->fetchAll(\PDO::FETCH_ASSOC);
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($arParams);
+        $risks = $stmt->fetchAll(\PDO::FETCH_ASSOC);
 
         // Initialize 5x5 grid
         $grid = [];
@@ -485,15 +600,17 @@ class RiskRegister
     /**
      * Save/update mitigation details for a risk
      */
-    public function saveMitigation($riskId, $mitigationTitle, $details, $owner, $targetDate, $progress = 0, $status = 'In Progress', $controlDetails = null, $userId = 1)
+    public function saveMitigation($riskId, $mitigationTitle, $details, $owner, $targetDate, $progress = 0, $status = 'In Progress', $controlDetails = null, $userId = 1, ?int $tenantId = null)
     {
-        $risk = $this->findById($riskId);
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        $risk = $this->findById($riskId, $tid);
         if (!$risk) {
             throw new \Exception("Risk record not found.");
         }
 
-        $checkMit = $this->pdo->prepare("SELECT id FROM risk_mitigations WHERE risk_id = ? LIMIT 1");
-        $checkMit->execute([$riskId]);
+        [$mClause, $mParams] = $this->tenantClause('risk_mitigations', '', $tid);
+        $checkMit = $this->pdo->prepare("SELECT id FROM risk_mitigations WHERE risk_id = ?{$mClause} LIMIT 1");
+        $checkMit->execute(array_merge([(int)$riskId], $mParams));
         $mitId = $checkMit->fetchColumn();
 
         $progress = max(0, min(100, (int)$progress));
@@ -502,24 +619,33 @@ class RiskRegister
             $stmt = $this->pdo->prepare("
                 UPDATE risk_mitigations 
                 SET mitigation_title = ?, implementation_details = ?, mitigation_owner = ?, target_date = ?, progress = ?, status = ?, control_details = ?, updated_at = NOW()
-                WHERE id = ?
+                WHERE id = ?{$mClause}
             ");
-            $stmt->execute([$mitigationTitle, $details, $owner, $targetDate ?: null, $progress, $status, $controlDetails, $mitId]);
+            $stmt->execute(array_merge([$mitigationTitle, $details, $owner, $targetDate ?: null, $progress, $status, $controlDetails, (int)$mitId], $mParams));
         } else {
-            $stmt = $this->pdo->prepare("
-                INSERT INTO risk_mitigations (risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, progress, status, control_details, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
-            ");
-            $stmt->execute([$riskId, $mitigationTitle, $details, $owner, $targetDate ?: null, $progress, $status, $controlDetails]);
+            if (SchemaHelper::hasColumn($this->pdo, 'risk_mitigations', 'tenant_id')) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO risk_mitigations (tenant_id, risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, progress, status, control_details, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+                ");
+                $stmt->execute([$tid, $riskId, $mitigationTitle, $details, $owner, $targetDate ?: null, $progress, $status, $controlDetails]);
+            } else {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO risk_mitigations (risk_id, mitigation_title, implementation_details, mitigation_owner, target_date, progress, status, control_details, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+                ");
+                $stmt->execute([$riskId, $mitigationTitle, $details, $owner, $targetDate ?: null, $progress, $status, $controlDetails]);
+            }
         }
 
         // If progress is 100%, set risk status to mitigated
         if ($progress >= 100 || $status === 'Completed') {
-            $stmtUpd = $this->pdo->prepare("UPDATE assessment_risks SET status = 'mitigated', updated_at = NOW() WHERE id = ?");
-            $stmtUpd->execute([$riskId]);
+            [$arClause, $arParams] = $this->tenantClause('assessment_risks', '', $tid);
+            $stmtUpd = $this->pdo->prepare("UPDATE assessment_risks SET status = 'mitigated', updated_at = NOW() WHERE id = ?{$arClause}");
+            $stmtUpd->execute(array_merge([(int)$riskId], $arParams));
         }
 
-        $this->logHistory($riskId, 'Mitigation Updated', $userId, $risk['residual_score'], $risk['residual_score'], $risk['residual_level'], $risk['residual_level'], "Mitigation progress updated to {$progress}% ({$status}).");
+        $this->logHistory($riskId, 'Mitigation Updated', $userId, $risk['residual_score'], $risk['residual_score'], $risk['residual_level'], $risk['residual_level'], "Mitigation progress updated to {$progress}% ({$status}).", $tid);
 
         return true;
     }
@@ -527,30 +653,44 @@ class RiskRegister
     /**
      * Log history event to risk_history
      */
-    public function logHistory($riskId, $action, $userId = 1, $oldScore = null, $newScore = null, $oldLevel = null, $newLevel = null, $details = null)
+    public function logHistory($riskId, $action, $userId = 1, $oldScore = null, $newScore = null, $oldLevel = null, $newLevel = null, $details = null, ?int $tenantId = null)
     {
         try {
-            $stmt = $this->pdo->prepare("
-                INSERT INTO risk_history (risk_id, action, performed_by, old_score, new_score, old_level, new_level, details, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
-            ");
-            $stmt->execute([$riskId, $action, $userId, $oldScore, $newScore, $oldLevel, $newLevel, $details]);
+            $tid = TenantContext::getCurrentTenantId($tenantId);
+            if (SchemaHelper::hasColumn($this->pdo, 'risk_history', 'tenant_id')) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO risk_history (tenant_id, risk_id, action, performed_by, old_score, new_score, old_level, new_level, details, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                ");
+                $stmt->execute([$tid, $riskId, $action, $userId, $oldScore, $newScore, $oldLevel, $newLevel, $details]);
+            } else {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO risk_history (risk_id, action, performed_by, old_score, new_score, old_level, new_level, details, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                ");
+                $stmt->execute([$riskId, $action, $userId, $oldScore, $newScore, $oldLevel, $newLevel, $details]);
+            }
         } catch (\Throwable $e) {}
     }
 
     /**
      * Get risk history logs
      */
-    public function getHistory($riskId)
+    public function getHistory($riskId, ?int $tenantId = null)
     {
+        $tid = TenantContext::getCurrentTenantId($tenantId);
+        if (!$this->findById($riskId, $tid)) {
+            throw new \Exception("Risk record not found.");
+        }
+        [$hClause, $hParams] = $this->tenantClause('risk_history', 'h', $tid);
         $stmt = $this->pdo->prepare("
             SELECT h.*, u.email, u.first_name, u.last_name
             FROM risk_history h
             LEFT JOIN users u ON h.performed_by = u.id
-            WHERE h.risk_id = ?
+            WHERE h.risk_id = ?{$hClause}
             ORDER BY h.id DESC
         ");
-        $stmt->execute([$riskId]);
+        $stmt->execute(array_merge([(int)$riskId], $hParams));
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 }
